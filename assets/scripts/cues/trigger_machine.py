@@ -1,0 +1,527 @@
+"""Trigger Machine runtime -- embedded in the component as the `machine` DAT.
+
+The `frame` Execute DAT calls tick() every frame, the `par_exec` Parameter
+Execute DAT calls on_par() for the panel's pulses. The cue logic itself is in
+the `core` DAT (cues_core.py); this file is the TD side of it: the clock,
+writing parameters, firing pulses and callbacks, and the outputs.
+
+From anywhere:
+
+    m = op('trigger_machine/machine').module.get(op('trigger_machine'))
+    m.timeline.status_at(12)        # what the status CHOP would say at 12 s
+    m.rows                          # every row of the table, resolved
+
+Design: SPEC.md. Tests (against a mock): tests/test_machine.py.
+"""
+
+import re
+import traceback
+
+STATUS_CHANNELS = ('index', 'value', 'progress', 'ease', 'time', 'duration',
+                   'fired', 'playing')
+RESOLVED_HEADER = ('index', 'time', 'seconds', 'event', 'id', 'address', 'status',
+                   'note', 'ease', 'ease_s')
+CURRENT_HEADER = ('index', 'event', 'id', 'address', 'time')
+
+BASELINE_KEY = 'cues_baseline'
+ARM_FRAMES = 30          # frames a Start / Next waits for the clock to arrive
+MAX_DT = 0.5             # a longer frame (a hitch, a pause) advances the internal clock this much
+_MAP = re.compile(r'^Map(\d+)(id|address)$', re.I)
+_MISSING = object()
+
+_machines = {}
+
+
+def get(comp, core=None):
+    """The Machine of a Trigger Machine COMP, made on first use. Survives as
+    long as this module does -- editing this DAT starts a fresh one."""
+    m = _machines.get(comp.id)
+    if m is None:
+        if core is None:
+            core = comp.op('core').module
+        m = _machines[comp.id] = Machine(comp, core)
+    m.comp = comp
+    return m
+
+
+def tick(comp, now):
+    get(comp).tick(now)
+
+
+def on_par(par):
+    m = get(par.owner)
+    action = {'Start': m.start, 'Next': m.next, 'Reload': m.force_reload,
+              'Capture': m.capture, 'Clock': m.reset_clock}.get(par.name)
+    if action:
+        action()
+
+
+# --- the Mapping page -------------------------------------------------------------------
+
+def _sequence(comp):
+    try:
+        return comp.seq.Map
+    except Exception:
+        return None
+
+
+def _block_par(block, name):
+    for n in (name, name.capitalize()):
+        try:
+            p = block.par[n]
+        except Exception:
+            p = None
+        if p is not None:
+            return p
+    return None
+
+
+def map_blocks(comp):
+    """[(id par, address par)] of the Mapping page: the blocks of the `Map`
+    sequence, else parameters named Map<n>id / Map<n>address (the fallback)."""
+    seq = _sequence(comp)
+    if seq is not None:
+        out = [(_block_par(b, 'id'), _block_par(b, 'address')) for b in seq.blocks]
+        out = [(a, b) for a, b in out if a is not None and b is not None]
+        if out:
+            return out
+    blocks = {}
+    for p in comp.customPars:
+        m = _MAP.match(p.name)
+        if m:
+            blocks.setdefault(int(m.group(1)), {})[m.group(2).lower()] = p
+    return [(b['id'], b['address']) for _, b in sorted(blocks.items())
+            if 'id' in b and 'address' in b]
+
+
+def set_mapping(comp, pairs):
+    """Fill the Mapping page with [(id, address)], adding blocks as needed."""
+    pairs = list(pairs)
+    seq = _sequence(comp)
+    if seq is not None and len(map_blocks(comp)) < len(pairs):
+        try:
+            seq.numBlocks = len(pairs)
+        except Exception as e:
+            print(f'{comp.path}: could not add mapping blocks ({e})')
+    blocks = map_blocks(comp)
+    if len(blocks) < len(pairs):
+        raise RuntimeError(
+            f'{comp.path}: the Mapping page has {len(blocks)} id/address slots for '
+            f'{len(pairs)} pairs -- custom parameters: {[p.name for p in comp.customPars]}')
+    for (pid, pad), (k, v) in zip(blocks, pairs):
+        pid.val, pad.val = k, v
+
+
+# --- parameters as values -------------------------------------------------------------
+
+def read_value(core, target):
+    """A target parameter's current value, in the Timeline's terms."""
+    p, k = target.par, target.kind
+    try:
+        if k == core.MENU:
+            return int(p.menuIndex)
+        if k == core.TOGGLE:
+            return 1 if p.eval() else 0
+        if k == core.STRING:
+            return str(p.eval())
+        return float(p.eval())
+    except Exception:
+        return None
+
+
+def _constant(p):
+    """A parameter driven by an expression or export ignores .val -- take it
+    over. Returns True when it had to."""
+    try:
+        constant = ParMode.CONSTANT          # noqa: F821 -- TD global
+    except NameError:
+        return False
+    if p.mode != constant:
+        p.mode = constant
+        return True
+    return False
+
+
+def write_value(core, target, v):
+    p, k = target.par, target.kind
+    took_over = _constant(p)
+    if k == core.MENU:
+        p.menuIndex = int(v)
+    elif k == core.TOGGLE:
+        p.val = bool(v)
+    elif k == core.STRING:
+        p.val = str(v)
+    else:
+        p.val = int(round(v)) if target.is_int else float(v)
+    return took_over
+
+
+def _menu_pick(par, needle):
+    for i, n in enumerate(par.menuNames):
+        if needle in n.lower():
+            par.menuIndex = i
+            return True
+    return False
+
+
+# --- the machine -------------------------------------------------------------------------
+
+class Machine:
+
+    def __init__(self, comp, core):
+        self.comp, self.core = comp, core
+        self.t = 0.0             # the internal clock
+        self.prev = None         # clock time at the last tick; None: fire nothing yet
+        self.last_now = None     # absTime.seconds at the last tick
+        self.armed = None        # [time, frames left]: a Start / Next on its way
+        self.sig = None          # what the timeline was built from
+        self.timeline = None
+        self.rows = []
+        self.duration = core.DEFAULT_DURATION
+        self.written = {}        # target key -> value last written
+        self.shown = {}          # status channel -> value last written
+        self.current = _MISSING  # the row shown in `current`
+        self.warned = set()
+
+    # -- panel ---------------------------------------------------------------
+
+    def _par(self, name, default=None):
+        p = self.comp.par[name]
+        return default if p is None else p.eval()
+
+    def mode(self):
+        return str(self._par('Clock', 'internal')).lower()
+
+    def warn(self, key, text):
+        if key not in self.warned:
+            self.warned.add(key)
+            print(f'{self.comp.path}: {text}')
+
+    # -- inputs --------------------------------------------------------------
+
+    def _dat(self, name):
+        return self.comp.op(name)
+
+    def _text(self, name):
+        d = self._dat(name)
+        return d.text if d is not None else ''
+
+    def _table(self, name):
+        """Rows of an input DAT: a Table DAT's cells, or a Text DAT's tab-separated lines."""
+        d = self._dat(name)
+        if d is None:
+            return []
+        if getattr(d, 'isTable', True):
+            return [[c.val for c in row] for row in d.rows()]
+        return [line.split('\t') for line in d.text.splitlines()]
+
+    def panel_mapping(self):
+        """[(id, address)] from the Mapping page, in block order."""
+        return [(str(a.eval()), str(b.eval())) for a, b in map_blocks(self.comp)]
+
+    # -- media ---------------------------------------------------------------
+
+    def media(self):
+        try:
+            return self._par('Media')
+        except Exception:
+            return None
+
+    def media_info(self):
+        """(position, length) of the Media operator in seconds, from the
+        `media_info` Info CHOP; (None, None) when there is nothing to read."""
+        m, info = self.media(), self.comp.op('media_info')
+        if m is None or info is None:
+            return None, None
+
+        def val(name):
+            c = info[name]
+            return float(c.eval()) if c is not None else None
+
+        rate = val('sample_rate')
+        if getattr(m, 'family', '') == 'TOP':           # Movie File In: frames
+            pos, length = val('index'), val('length')
+        else:                                           # Audio File In: samples
+            pos, length = val('sample'), val('file_length')
+        if not rate or pos is None:
+            self.warn('media-info', f'cannot read the position of {m.path} '
+                      f'(Info CHOP channels: {[c.name for c in info.chans()]})')
+            return None, None
+        return pos / rate, (length / rate if length else None)
+
+    def cue_media(self, t, play):
+        m = self.media()
+        if m is None:
+            print(f'{self.comp.path}: Clock is Media but no Media operator is set')
+            return False
+        if m.par['cuepulse'] is None or m.par['cuepoint'] is None:
+            print(f'{self.comp.path}: {m.path} has no Cue Point -- use an Audio File '
+                  f'In CHOP or a Movie File In TOP')
+            return False
+        pm = m.par['playmode']
+        if pm is not None and 'seq' not in str(pm.eval()).lower():
+            self.warn('playmode', f'{m.path} Play Mode is not Sequential -- TD only '
+                      f'cues in Sequential, Start / Next will not move it')
+        unit = m.par['cuepointunit']
+        value = t
+        if unit is not None and not _menu_pick(unit, 'sec'):
+            _, length = self.media_info()
+            if length and _menu_pick(unit, 'frac'):
+                value = t / length
+        m.par.cuepoint = value
+        m.par.cuepulse.pulse()
+        if play and m.par['play'] is not None:
+            m.par.play = True
+        return True
+
+    # -- duration and loading ------------------------------------------------
+
+    def current_duration(self):
+        _, length = self.media_info() if self.media() is not None else (None, None)
+        return self.core.effective_duration(self._par('Duration', 0), length)
+
+    def reload(self, force=False):
+        """Rebuild the timeline when the tables, the mapping or the duration changed."""
+        duration = self.current_duration()
+        sig = (self._text('cues'), self._text('mapping'), tuple(self.panel_mapping()),
+               duration)
+        if not force and sig == self.sig and self.timeline is not None:
+            return False
+        self.sig, self.duration = sig, duration
+        core = self.core
+        cues = core.read_cues(self._table('cues'))
+        mapping = core.read_mapping(self._table('mapping'), self.panel_mapping())
+        self.rows = core.resolve(cues, mapping, self.comp.parent(), duration)
+        self.timeline = core.Timeline(self.rows, duration, self._baseline(self.rows))
+        self.written, self.current = {}, _MISSING
+        self._write_resolved()
+        self._callback('onLoad', self.rows)
+        return True
+
+    def force_reload(self):
+        self.reload(force=True)
+
+    def _baseline(self, rows, fresh=False):
+        """Each target's value before its first event: kept from when the table
+        first named it (so a reload mid-show does not take the show's values),
+        new targets read now. Stored on the COMP, so it survives a save."""
+        stored = {} if fresh else dict(self.comp.fetch(BASELINE_KEY, {}, search=False))
+        for r in rows:
+            if r.ok and r.target.kind != self.core.PULSE and r.key not in stored:
+                v = read_value(self.core, r.target)
+                if v is not None:
+                    stored[r.key] = v
+        self.comp.store(BASELINE_KEY, stored)
+        return stored
+
+    def capture(self):
+        """Take every target's present value as its baseline."""
+        self.comp.store(BASELINE_KEY, {})
+        self.reload(force=True)
+
+    # -- the clock -----------------------------------------------------------
+
+    def clock_time(self, dt):
+        mode = self.mode()
+        if mode == 'media':
+            return self.media_info()[0]
+        if mode == 'chop':
+            c = self.comp.op('clock')
+            if c is None or not c.numChans:
+                return None
+            ch = c['seconds'] or c[0]
+            return float(ch.eval())
+        p = self.comp.par                               # internal
+        if p.Play.eval():
+            self.t += dt * float(p.Speed.eval())
+            d = self.duration
+            if self.t >= d:
+                if p.Loop.eval() and d > 0:
+                    self.t %= d
+                    self.armed = [0.0, ARM_FRAMES]      # fire what is at 0 again
+                else:
+                    self.t = d
+                    p.Play = False
+            self.t = max(0.0, self.t)
+        return self.t
+
+    def reset_clock(self):
+        self.prev, self.armed = None, None
+
+    def start(self):
+        mode = self.mode()
+        if mode == 'internal':
+            self.t = 0.0
+            self.comp.par.Play = True
+        elif mode == 'media':
+            if not self.cue_media(0.0, play=True):
+                return
+        else:
+            print(f'{self.comp.path}: Start -- the clock is a CHOP, start it at its source')
+            return
+        self.armed = [0.0, ARM_FRAMES]
+
+    def next(self):
+        mode = self.mode()
+        if self.timeline is None:
+            self.reload()
+        now = self.prev if self.prev is not None else (self.t if mode == 'internal' else 0.0)
+        target = self.timeline.next_time(now)
+        if target is None:
+            print(f'{self.comp.path}: Next -- no event after {now:.3f}s')
+            return
+        if mode == 'internal':
+            self.t = target
+        elif mode == 'media':
+            if not self.cue_media(target, play=False):
+                return
+        else:
+            print(f'{self.comp.path}: Next -- the clock is a CHOP, move it at its source')
+            return
+        self.armed = [target, ARM_FRAMES]
+
+    # -- every frame -----------------------------------------------------------
+
+    def tick(self, now):
+        dt = 0.0 if self.last_now is None else min(max(now - self.last_now, 0.0), MAX_DT)
+        self.last_now = now
+        self.reload()
+
+        t = self.clock_time(dt)
+        if t is None:
+            self.prev = None
+            return
+        jump = float(self._par('Jump', 0.5))
+
+        if self.armed is not None:                      # Start / Next arriving
+            at, left = self.armed
+            if at - jump <= t <= at + jump:
+                self.prev = at - 1e-6 if t >= at - 1e-6 else t
+                self.armed = None
+            else:
+                self.armed = [at, left - 1] if left > 1 else None
+
+        fired = []
+        if self.prev is not None:
+            fired = self.timeline.crossed(self.prev, t, jump, timed=True)
+
+        self.apply(t)
+        for r in fired:
+            if r.ok and r.target.kind == self.core.PULSE:
+                try:
+                    r.target.par.pulse()
+                except Exception as e:
+                    self.warn(('pulse',) + r.key, f'cannot pulse {r.address}: {e}')
+            self._callback('onEvent', r)
+        self.prev = t
+        self._show(t, len(fired))
+
+    def apply(self, t):
+        """Write every target's value at t that differs from what was last written."""
+        tl = self.timeline
+        for key, v in tl.state_at(t).items():
+            if v is None:
+                continue
+            old = self.written.get(key, _MISSING)
+            if old is not _MISSING and old == v:     # exact: an ease must land on its end value
+                continue
+            target = tl.target_of(key)
+            try:
+                if write_value(self.core, target, v):
+                    self.warn(('took',) + key, f'{target.op.path} {target.par.name} '
+                              f'had an expression or export -- now constant, driven by the cues')
+                self.written[key] = v
+            except Exception as e:
+                self.warn(('write',) + key, f'cannot set {target.op.path} '
+                          f'{target.par.name}: {e}')
+                self.written[key] = v                   # do not retry every frame
+
+    # -- outputs -----------------------------------------------------------------
+
+    def playing(self):
+        mode = self.mode()
+        if mode == 'internal':
+            return 1.0 if self._par('Play') else 0.0
+        if mode == 'media':
+            m = self.media()
+            p = m.par['play'] if m is not None else None
+            return 1.0 if p is not None and p.eval() else 0.0
+        return 1.0
+
+    def _show(self, t, fired):
+        st = self.timeline.status_at(t)
+        values = {'index': st['index'], 'value': st['value'], 'progress': st['progress'],
+                  'ease': st['ease'], 'time': st['time'], 'duration': st['duration'],
+                  'fired': fired, 'playing': self.playing()}
+        const = self.comp.op('status')
+        if const is not None:
+            for i, name in enumerate(STATUS_CHANNELS):
+                v = float(values[name])
+                if self.shown.get(name) != v:
+                    const.par[f'const{i}value'].val = v
+                    self.shown[name] = v
+
+        row = st['current']
+        if row is not self.current:
+            self.current = row
+            cur = self.comp.op('current')
+            if cur is not None:
+                cur.clear()
+                cur.appendRow(CURRENT_HEADER)
+                if row is not None:
+                    cur.appendRow([row.cue.index, row.cue.event, row.id,
+                                   row.address, f'{row.time:g}'])
+
+    def _write_resolved(self):
+        d = self.comp.op('resolved')
+        if d is None:
+            return
+        d.clear()
+        d.appendRow(RESOLVED_HEADER)
+        for r in self.rows:
+            q = r.cue
+            d.appendRow([q.index, q.time, '' if r.time is None else f'{r.time:g}', q.event,
+                         r.id, r.address, r.status, r.note, q.ease,
+                         f'{r.ease_len:g}' if r.ease is not None else q.ease_duration])
+
+    # -- callbacks ---------------------------------------------------------------
+
+    def _callbacks(self):
+        d = None
+        try:
+            d = self._par('Callbacks')
+        except Exception:
+            pass
+        d = d or self.comp.op('callbacks')
+        return getattr(d, 'module', None) if d is not None else None
+
+    def _callback(self, name, *args):
+        mod = self._callbacks()
+        f = getattr(mod, name, None) if mod is not None else None
+        if f is None:
+            return
+        try:
+            f(self.comp, *args)
+        except Exception:
+            print(f'{self.comp.path}: callbacks {name} failed\n{traceback.format_exc()}')
+
+
+CALLBACKS_TEMPLATE = '''\
+# Trigger Machine callbacks -- edit freely; build_cues never overwrites this DAT.
+#
+# machine  the Trigger Machine COMP
+# row      a cue row, resolved:
+#            row.cue.event  the event as written ('#id' or an address)
+#            row.time       seconds;  row.status  'ok', 'unknown id', ...
+#            row.id, row.address, row.target (.op, .par, .value) when ok
+#
+# onEvent fires for every row with a valid time -- ok or not -- when the clock
+# crosses it moving forward; jumps do not fire it. An unknown id lands here
+# too, so anything the table cannot say can be done in code.
+
+def onLoad(machine, rows):
+    return
+
+def onEvent(machine, row):
+    return
+'''

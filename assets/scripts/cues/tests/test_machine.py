@@ -1,0 +1,375 @@
+"""trigger_machine against a mock Trigger Machine COMP.
+
+    python3 -m unittest discover assets/scripts/cues/tests
+"""
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import cues_core as core  # noqa: E402
+import trigger_machine as tm  # noqa: E402
+
+
+# --- a minimal TD -------------------------------------------------------------------
+
+class Par:
+    def __init__(self, name, style, val=0, menu=(), owner=None):
+        self.name, self.style, self.val, self.owner = name, style, val, owner
+        self.menuNames = list(menu)
+        self.menuLabels = list(menu)
+        self.pulses = 0
+        self.writes = 0
+
+    isPulse = property(lambda s: s.style == 'Pulse')
+    isMenu = property(lambda s: s.style == 'Menu')
+    isToggle = property(lambda s: s.style == 'Toggle')
+    isNumber = property(lambda s: s.style in ('Float', 'Int'))
+    isInt = property(lambda s: s.style == 'Int')
+    isString = property(lambda s: s.style == 'Str')
+
+    @property
+    def menuIndex(self):
+        return self.menuNames.index(self.val)
+
+    @menuIndex.setter
+    def menuIndex(self, i):
+        self.val = self.menuNames[i]
+
+    def __setattr__(self, k, v):
+        if k == 'val' and 'val' in self.__dict__:
+            self.__dict__['writes'] = self.__dict__.get('writes', 0) + 1
+        object.__setattr__(self, k, v)
+
+    def eval(self):
+        return self.val
+
+    def pulse(self):
+        self.pulses += 1
+
+
+class Pars:
+    def __init__(self, owner, pars):
+        object.__setattr__(self, '_p', {})
+        for p in pars:
+            p.owner = owner
+            self._p[p.name] = p
+
+    def __getitem__(self, name):
+        return self._p.get(name)
+
+    def __getattr__(self, name):
+        try:
+            return self._p[name]
+        except KeyError:
+            raise AttributeError(name)
+
+    def __setattr__(self, name, v):
+        self._p[name].val = v
+
+
+class Op:
+    family = 'TOP'
+
+    def __init__(self, path, type_='null', pars=(), inputs=()):
+        self.path, self.type, self.inputs = path, type_, list(inputs)
+        self.name = path.rsplit('/', 1)[-1]
+        self.id = id(self)
+        self.par = Pars(self, pars)
+
+
+class Cell:
+    def __init__(self, v):
+        self.val = v
+
+
+class Table(Op):
+    isTable = True
+
+    def __init__(self, path, rows=()):
+        super().__init__(path, 'table')
+        self.data = [list(r) for r in rows]
+
+    @property
+    def text(self):
+        return '\n'.join('\t'.join(r) for r in self.data)
+
+    def rows(self):
+        return [[Cell(v) for v in r] for r in self.data]
+
+    def clear(self):
+        self.data = []
+
+    def appendRow(self, r):
+        self.data.append([str(v) for v in r])
+
+
+class Callbacks:
+    def __init__(self):
+        self.events, self.loads = [], 0
+        self.module = self
+
+    def onEvent(self, machine, row):
+        self.events.append(row.cue.event)
+
+    def onLoad(self, machine, rows):
+        self.loads += 1
+
+
+class Comp(Op):
+    def __init__(self, root, children):
+        pars = [Par('Clock', 'Menu', 'internal', menu=('internal', 'media', 'chop')),
+                Par('Media', 'OP', None), Par('Speed', 'Float', 1.0),
+                Par('Play', 'Toggle', False), Par('Loop', 'Toggle', False),
+                Par('Duration', 'Float', 10.0), Par('Jump', 'Float', 0.5),
+                Par('Callbacks', 'DAT', None),
+                Par('Map0id', 'Str', ''), Par('Map0address', 'Str', '')]
+        super().__init__('/project1/trigger_machine', 'base', pars)
+        self.customPars = pars
+        self._root, self._children, self._storage = root, children, {}
+
+    def op(self, name):
+        return self._children.get(name)
+
+    def parent(self):
+        return self._root
+
+    def fetch(self, key, default=None, search=True):
+        return self._storage.get(key, default)
+
+    def store(self, key, value):
+        self._storage[key] = value
+
+
+class Root:
+    def __init__(self, *ops):
+        self._ops = {o.path: o for o in ops}
+
+    def op(self, path):
+        return self._ops.get(path)
+
+
+def scene(cue_rows, **pars):
+    a, b = Op('a'), Op('b')
+    world = dict(
+        level=Op('level', 'level', [Par('opacity', 'Float', 1.0)]),
+        switch=Op('switch', 'switch', [Par('index', 'Int', 0)], inputs=[a, b]),
+        movie=Op('movie', 'moviefilein', [Par('cuepulse', 'Pulse')]),
+        comp=Op('comp', 'composite', [Par('operand', 'Menu', 'over',
+                                          menu=('over', 'add', 'multiply'))]),
+    )
+    status = Op('status', 'constant',
+                [Par(f'const{i}value', 'Float', 0.0) for i in range(len(tm.STATUS_CHANNELS))])
+    children = {'cues': Table('cues', cue_rows), 'mapping': Table('mapping'),
+                'status': status, 'resolved': Table('resolved'),
+                'current': Table('current'), 'callbacks': Callbacks()}
+    comp = Comp(Root(a, b, *world.values()), children)
+    for k, v in pars.items():
+        comp.par[k].val = v
+    tm._machines.clear()
+    return comp, world, tm.get(comp, core)
+
+
+class Run:
+    """Drive ticks at 50 fps."""
+    def __init__(self, m):
+        self.m, self.now = m, 0.0
+
+    def frames(self, n, dt=0.02):
+        for _ in range(n):
+            self.now += dt
+            self.m.tick(self.now)
+
+    def until(self, t, dt=0.02):
+        while self.m.t < t - 1e-9 and self.m.comp.par.Play.val:
+            self.frames(1, dt)
+
+
+def status(comp):
+    return {n: comp.op('status').par[f'const{i}value'].val
+            for i, n in enumerate(tm.STATUS_CHANNELS)}
+
+
+# --- tests ---------------------------------------------------------------------------
+
+CUES = [('time', 'event', 'ease', 'duration'),
+        ('0', 'level/opacity/0.5'),
+        ('1', 'movie/cuepulse'),
+        ('2', 'switch/index/b'),
+        ('3', '#mystery'),
+        ('4', 'level/opacity/0', 'linear', '2')]
+
+
+class Internal(unittest.TestCase):
+
+    def setUp(self):
+        self.comp, self.w, self.m = scene(CUES)
+        self.run = Run(self.m)
+        self.run.frames(1)
+
+    def test_loading_lists_every_row(self):
+        res = self.comp.op('resolved').data
+        self.assertEqual(res[0], list(tm.RESOLVED_HEADER))
+        self.assertEqual([r[6] for r in res[1:]], ['ok', 'ok', 'ok', 'unknown id', 'ok'])
+        self.assertEqual(self.comp.op('callbacks').loads, 1)
+
+    def test_not_playing_holds_state_at_0(self):
+        self.run.frames(10)
+        self.assertEqual(self.m.t, 0)
+        self.assertEqual(self.w['level'].par.opacity.val, 0.5)
+        self.assertEqual(self.w['movie'].par.cuepulse.pulses, 0)   # nothing crossed
+
+    def test_start_plays_and_fires_in_order(self):
+        self.m.start()
+        self.run.until(3.5)
+        self.assertEqual(self.w['movie'].par.cuepulse.pulses, 1)
+        self.assertEqual(self.w['switch'].par.index.val, 1)
+        self.assertEqual(self.comp.op('callbacks').events,
+                         ['level/opacity/0.5', 'movie/cuepulse', 'switch/index/b', '#mystery'])
+        self.run.until(5)
+        self.assertAlmostEqual(self.w['level'].par.opacity.val, 0.25, places=1)
+        self.assertEqual(status(self.comp)['playing'], 1.0)
+
+    def test_stops_at_the_end(self):
+        self.m.start()
+        self.run.frames(600)
+        self.assertEqual(self.m.t, 10)
+        self.assertFalse(self.comp.par.Play.val)
+        s = status(self.comp)
+        self.assertEqual((s['index'], s['progress'], s['playing']), (4.0, 1.0, 0.0))   # #mystery (3) skipped
+        self.assertEqual(self.w['level'].par.opacity.val, 0.0)
+
+    def test_status_and_current(self):
+        self.m.start()
+        self.run.until(2.5)
+        s = status(self.comp)
+        self.assertEqual((s['index'], s['value']), (2.0, 1.0))
+        self.assertAlmostEqual(s['progress'], 0.25, places=1)   # 2 -> 4 (next ok event)
+        cur = self.comp.op('current').data
+        self.assertEqual(cur[1][:3], ['2', 'switch/index/b', ''])
+
+    def test_next_jumps_and_fires_that_event(self):
+        self.m.next()                       # from 0 to 1: the pulse
+        self.run.frames(2)
+        self.assertEqual(self.m.t, 1)
+        self.assertEqual(self.w['movie'].par.cuepulse.pulses, 1)
+        self.m.next()                       # to 2
+        self.run.frames(2)
+        self.assertEqual(self.w['switch'].par.index.val, 1)
+        self.assertEqual(self.w['movie'].par.cuepulse.pulses, 1)
+
+    def test_a_jump_sets_state_but_fires_nothing(self):
+        self.m.t = 3.5
+        self.run.frames(2)
+        self.assertEqual(self.w['switch'].par.index.val, 1)          # state follows
+        self.assertEqual(self.w['movie'].par.cuepulse.pulses, 0)     # edges do not
+
+    def test_writes_only_on_change(self):
+        lvl = self.w['level'].par.opacity
+        n = lvl.writes
+        self.run.frames(20)
+        self.assertEqual(lvl.writes, n)
+
+    def test_loop_wraps_and_refires_zero(self):
+        self.comp.par.Loop.val = True
+        self.m.start()
+        self.run.frames(560)                # past 10 s
+        self.assertTrue(self.comp.par.Play.val)
+        self.assertLess(self.m.t, 2)
+        self.assertEqual(self.comp.op('callbacks').events.count('level/opacity/0.5'), 2)
+
+
+class Baseline(unittest.TestCase):
+
+    def test_targets_hold_their_value_until_their_first_event(self):
+        comp, w, m = scene([('5', 'comp/operand/multiply'), ('6', 'level/opacity/0.2')])
+        w['level'].par.opacity.val = 0.8
+        run = Run(m)
+        run.frames(1)
+        m.t = 5.5
+        run.frames(1)
+        self.assertEqual(w['comp'].par.operand.val, 'multiply')
+        self.assertEqual(w['level'].par.opacity.val, 0.8)
+        m.t = 6.5
+        run.frames(1)
+        self.assertEqual(w['level'].par.opacity.val, 0.2)
+        m.t = 1
+        run.frames(1)
+        self.assertEqual((w['comp'].par.operand.val, w['level'].par.opacity.val),
+                         ('over', 0.8))
+
+    def test_reload_keeps_the_baseline_capture_retakes_it(self):
+        comp, w, m = scene([('5', 'level/opacity/0.2')])
+        w['level'].par.opacity.val = 0.8
+        run = Run(m)
+        run.frames(1)
+        m.t = 6
+        run.frames(1)
+        comp.op('cues').data.append(['7', 'level/opacity/0.3'])     # table edited
+        run.frames(1)
+        m.t = 0
+        run.frames(1)
+        self.assertEqual(w['level'].par.opacity.val, 0.8)
+        w['level'].par.opacity.val = 0.4
+        m.capture()
+        run.frames(1)
+        self.assertEqual(m.timeline.baseline[('level', 'opacity')], 0.4)
+
+
+class Mapping(unittest.TestCase):
+
+    def test_panel_and_dat(self):
+        comp, w, m = scene([('0', '#drums'), ('1', '#loud')])
+        comp.op('mapping').data = [['drums', 'switch/index/a'], ['loud', 'level/opacity/9']]
+        comp.par.Map0id.val, comp.par.Map0address.val = 'drums', 'switch/index/b'
+        Run(m).frames(1)
+        self.assertEqual([r.address for r in m.rows], ['switch/index/b', 'level/opacity/9'])
+
+    def test_set_mapping_on_a_sequence(self):
+        comp, w, m = scene([('0', '#drums')])
+
+        class Block:
+            def __init__(self, i):
+                self.par = {'id': Par(f'Map{i}id', 'Str', ''),
+                            'address': Par(f'Map{i}address', 'Str', '')}
+
+        class Seq:
+            def __init__(self):
+                self.blocks = [Block(0)]
+
+            @property
+            def numBlocks(self):
+                return len(self.blocks)
+
+            @numBlocks.setter
+            def numBlocks(self, n):
+                self.blocks = [Block(i) for i in range(n)]
+
+        comp.seq = type('Seqs', (), {})()
+        comp.seq.Map = Seq()
+        tm.set_mapping(comp, [('drums', 'switch/index/b'), ('x', 'level/opacity/0')])
+        Run(m).frames(1)
+        self.assertEqual(m.panel_mapping(), [('drums', 'switch/index/b'),
+                                             ('x', 'level/opacity/0')])
+        self.assertEqual(m.rows[0].address, 'switch/index/b')
+
+    def test_set_mapping_fallback_pairs(self):
+        comp, w, m = scene([('0', 'drums')])
+        tm.set_mapping(comp, [('drums', 'switch/index/b')])
+        self.assertEqual(comp.par.Map0address.val, 'switch/index/b')
+        with self.assertRaises(RuntimeError):
+            tm.set_mapping(comp, [('a', 'x/y/1'), ('b', 'x/y/2')])
+
+    def test_duration_change_moves_relative_rows(self):
+        comp, w, m = scene([('50%', 'level/opacity/0')])
+        run = Run(m)
+        run.frames(1)
+        self.assertEqual(m.rows[0].time, 5)
+        comp.par.Duration.val = 20
+        run.frames(1)
+        self.assertEqual(m.rows[0].time, 10)
+
+
+if __name__ == '__main__':
+    unittest.main()
