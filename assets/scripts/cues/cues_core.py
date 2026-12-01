@@ -395,6 +395,30 @@ def resolve(cues, mapping, root, duration):
 
 # --- the timeline ------------------------------------------------------------------------
 
+def _number_text(v):
+    return f'{float(v):.4f}'.rstrip('0').rstrip('.') or '0'
+
+
+def display(target, value):
+    """A target value as text, for people: a menu's name, on/off, the string,
+    a number with up to 4 decimals (a Switch index too -- fractional while it
+    eases), 'pulse'. Blank for None."""
+    if value is None:
+        return ''
+    kind = target.kind
+    if kind == MENU:
+        names = list(target.par.menuNames)
+        i = int(value)
+        return names[i] if 0 <= i < len(names) else str(i)
+    if kind == TOGGLE:
+        return 'on' if value else 'off'
+    if kind == PULSE:
+        return 'pulse'
+    if kind == STRING:
+        return str(value)
+    return _number_text(value)
+
+
 def _numeric(kind, value):
     """A target value as a CHOP sample."""
     if kind in (NUMBER, SWITCH, MENU, TOGGLE):
@@ -484,9 +508,10 @@ class Timeline:
 
     def status_at(self, t):
         """The status CHOP's channels -- `index`: the current event's place in the
-        table (Cue.index) -- and the current Row as 'current'."""
+        table (Cue.index) -- the current Row as 'current', and its target's
+        value now as 'raw'."""
         d = self.duration
-        out = {'index': -1, 'value': 0.0, 'progress': 0.0, 'ease': 1.0,
+        out = {'index': -1, 'raw': None, 'value': 0.0, 'progress': 0.0, 'ease': 1.0,
                'time': float(t), 'duration': d, 'current': None}
         i = self.current_index(t)
         if i < 0:
@@ -497,8 +522,8 @@ class Timeline:
         e = self.events[i]
         out['index'], out['current'] = e.cue.index, e
         kind = e.target.kind
-        out['value'] = _numeric(kind, e.target.value if kind == PULSE
-                                else self.value_at(e.key, t))
+        out['raw'] = e.target.value if kind == PULSE else self.value_at(e.key, t)
+        out['value'] = _numeric(kind, out['raw'])
         j = bisect.bisect_right(self.times, e.time + EPS)       # next later time
         if j < len(self.times):
             end = self.times[j]

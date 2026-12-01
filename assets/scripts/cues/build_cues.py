@@ -23,7 +23,7 @@ TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
 # cues_core.py or trigger_machine.py; the Code hash changes by itself.
-VERSION = '0.2.3'
+VERSION = '0.3.0'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
@@ -186,11 +186,18 @@ def _mapping_pairs(comp):
 
 
 def _clear_mapping(comp):
-    """Remove the Mapping page's parameters -- all of them, whatever their names
-    (0.1.2 left a stray Id / Address when the sequence failed)."""
-    names = [p.name for p in comp.customPars if p.name != 'Map' and
-             (p.name.startswith('Map') or getattr(p.page, 'name', '') == 'Mapping')]
-    for name in names + ['Map']:            # the blocks, then their header
+    """Remove the Mapping page and every parameter that was on it, whatever its
+    name -- also a stray `Id` / `Address` left by a failed sequence. The page
+    goes as a whole first; then anything still there, blocks before headers."""
+    for pg in list(comp.customPages):
+        if pg.name == 'Mapping':
+            try:
+                pg.destroy()
+            except Exception as e:
+                print(f'  !! {comp.path}: could not remove the Mapping page ({e})')
+    left = [p.name for p in comp.customPars
+            if p.name.startswith('Map') or p.name in ('Id', 'Address')]
+    for name in [n for n in left if n != 'Map'] + [n for n in left if n == 'Map']:
         p = comp.par[name]
         if p is not None:
             try:
@@ -199,37 +206,49 @@ def _clear_mapping(comp):
                 print(f'  !! {comp.path}: could not remove {name} ({e})')
 
 
+def _map_names(comp):
+    return [p.name for p in comp.customPars
+            if p.name.startswith('Map') or p.name in ('Id', 'Address')]
+
+
 def _mapping_page(comp):
     """A sequence of (id, address) blocks, Map<n>id / Map<n>address; a fixed
     set of pairs with the same names if this TD cannot make custom sequences.
 
     TD names a sequence's parameters itself, '<sequence><n>' + the given name
-    lowercased -- so the block is made of `Id` and `Address`. 0.1.0 passed
-    `Map0id` and got `Map0map0id`; such a page, or the fixed pairs of a failed
-    attempt, is rebuilt with its values kept. (Checked in TD: header, then Id and
-    Address, then blockSize = 2 gives Map0id / Map0address.)"""
+    lowercased. Checked in TD on a fresh page: the header, then `Id` and
+    `Address`, then blockSize = 2 gives Map0id / Map0address. So anything else
+    -- 0.1.0's Map0map0id, the fixed pairs of a failed attempt, a stray Id --
+    means: drop the page and make it again exactly so, values kept."""
     have = custom_names(comp)
-    stray = {'Id', 'Address'} & have
-    if {'Map', 'Map0id', 'Map0address'} <= have and not stray:
+    if {'Map', 'Map0id', 'Map0address'} <= have and not {'Id', 'Address'} & have:
         return                              # a proper sequence already
     keep = [pr for pr in _mapping_pairs(comp) if any(pr)]
-    if stray or any(n.startswith('Map') for n in have):
+    if _map_names(comp):
         print(f'  {comp.path}: rebuilding the Mapping page ({len(keep)} pair(s) kept)')
-        _clear_mapping(comp)
-    page = get_page(comp, 'Mapping')
+    _clear_mapping(comp)
+
+    steps = [('before', _map_names(comp))]
     try:
+        page = comp.appendCustomPage('Mapping')
         head = page.appendSequence('Map', label='mapping')[0]
+        steps.append(('header', _map_names(comp)))
         for suffix, label in MAP_BLOCK:
             page.appendStr(suffix.capitalize(), label=label)
+        steps.append(('block', _map_names(comp)))
         head.sequence.blockSize = len(MAP_BLOCK)
+        steps.append(('blockSize', _map_names(comp)))
         head.sequence.numBlocks = max(4, len(keep))
+        steps.append(('numBlocks', _map_names(comp)))
         if 'Map0id' not in custom_names(comp):
-            raise RuntimeError('unexpected names '
-                               f'{[p.name for p in comp.customPars if p.name.startswith("Map")]}')
+            raise RuntimeError('the block parameters are not named Map0id / Map0address')
     except Exception as e:
-        print(f'  !! {comp.path}: no sequence parameters ({e}) -- {MAP_FALLBACK} fixed pairs')
+        print(f'  !! {comp.path}: no sequence parameters ({e}) -- {MAP_FALLBACK} fixed pairs.'
+              ' Parameter names after each step:')
+        for step, names in steps:
+            print(f'       {step}: {names}')
         _clear_mapping(comp)
-        page = get_page(comp, 'Mapping')
+        page = comp.appendCustomPage('Mapping')
         for i in range(max(MAP_FALLBACK, len(keep))):
             for suffix, label in MAP_BLOCK:
                 page.appendStr(f'Map{i}{suffix}', label=f'{label} {i}')

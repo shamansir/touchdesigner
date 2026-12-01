@@ -121,7 +121,18 @@ next`, `ease to end`, `ids start with #: …`.
 | `ease` | 0→1 through the current event's ease; 1 when it has none |
 | `time`, `duration` | the clock and the duration in effect, seconds |
 
-The current event's text goes to the DAT `current` (`index event id address time`; CHOPs hold no text). It changes when the current event does. `index` is the same number in the CHOP, `resolved` and `current`.
+The current event as text goes to the DAT `current` (CHOPs hold no text), one
+row under a header:
+
+| column | |
+|---|---|
+| `index` `event` `id` `address` `at` | the current event; `at` is its time, seconds. Rewritten when the event changes (`index` −1, the rest blank, before the first) |
+| `time` | the clock now, seconds from 0 — live |
+| `elapsed` | seconds since the current event — live |
+| `value` | its target's value now, easing applied — live: a menu's name (`add`), `on`/`off`, the string, a number (up to 4 decimals; a Switch index too, fractional while it eases), `pulse` |
+
+The live cells are written every frame, only those that changed. `index` is the
+same number in the CHOP, `resolved` and `current`.
 
 ## Duration
 

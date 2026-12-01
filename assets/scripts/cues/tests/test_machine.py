@@ -104,6 +104,17 @@ class Table(Op):
     def appendRow(self, r):
         self.data.append([str(v) for v in r])
 
+    @property
+    def numRows(self):
+        return len(self.data)
+
+    def __getitem__(self, rc):
+        return Cell(self.data[rc[0]][rc[1]])
+
+    def __setitem__(self, rc, v):
+        self.writes = getattr(self, 'writes', 0) + 1
+        self.data[rc[0]][rc[1]] = str(v)
+
 
 class Callbacks:
     def __init__(self):
@@ -248,6 +259,31 @@ class Internal(unittest.TestCase):
         self.assertAlmostEqual(s['progress'], 0.25, places=1)   # 2 -> 4 (next ok event)
         cur = self.comp.op('current').data
         self.assertEqual(cur[1][:3], ['2', 'switch/index/b', ''])
+        live = dict(zip(cur[0], cur[1]))
+        self.assertEqual((live['at'], live['value']), ('2.000', '1'))
+        self.assertAlmostEqual(float(live['time']), self.m.t, places=3)
+        self.assertAlmostEqual(float(live['elapsed']), self.m.t - 2, places=3)
+
+    def test_current_value_live_while_easing(self):
+        self.m.start()
+        self.run.until(5)                   # 4 -> 6: level 0.5 -> 0, linear
+        live = dict(zip(*self.comp.op('current').data))
+        self.assertEqual(live['event'], 'level/opacity/0')
+        self.assertAlmostEqual(float(live['value']), 0.25, places=1)
+        self.run.until(5.5)
+        live = dict(zip(*self.comp.op('current').data))
+        self.assertAlmostEqual(float(live['value']), 0.125, places=1)
+
+    def test_current_menu_value_as_text_and_before_first_event(self):
+        comp, w, m = scene([('1', 'comp/operand/multiply')])
+        run = Run(m)
+        run.frames(1)
+        live = dict(zip(*comp.op('current').data))
+        self.assertEqual((live['index'], live['event'], live['value']), ('-1', '', ''))
+        m.t = 1.5
+        run.frames(1)
+        live = dict(zip(*comp.op('current').data))
+        self.assertEqual((live['value'], live['elapsed']), ('multiply', '0.500'))
 
     def test_next_jumps_and_fires_that_event(self):
         self.m.next()                       # from 0 to 1: the pulse

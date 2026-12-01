@@ -21,7 +21,8 @@ STATUS_CHANNELS = ('index', 'value', 'progress', 'ease', 'time', 'duration',
                    'fired', 'playing')
 RESOLVED_HEADER = ('index', 'time', 'seconds', 'event', 'id', 'address', 'status',
                    'note', 'ease', 'ease_s')
-CURRENT_HEADER = ('index', 'event', 'id', 'address', 'time')
+CURRENT_HEADER = ('index', 'event', 'id', 'address', 'at', 'time', 'elapsed', 'value')
+LIVE_COLUMNS = 5        # from `time` on, rewritten every frame
 
 BASELINE_KEY = 'cues_baseline'
 ARM_FRAMES = 30          # frames a Start / Next waits for the clock to arrive
@@ -113,6 +114,10 @@ def set_mapping(comp, pairs):
 
 
 # --- parameters as values -------------------------------------------------------------
+
+def _secs(t):
+    return f'{t:.3f}'
+
 
 def read_value(core, target):
     """A target parameter's current value, in the Timeline's terms."""
@@ -461,16 +466,28 @@ class Machine:
                     const.par[f'const{i}value'].val = v
                     self.shown[name] = v
 
+        cur = self.comp.op('current')
+        if cur is None:
+            return
         row = st['current']
-        if row is not self.current:
+        blank = [''] * (len(CURRENT_HEADER) - LIVE_COLUMNS)
+        if row is not self.current or cur.numRows != 2:     # a new event: the whole row
             self.current = row
-            cur = self.comp.op('current')
-            if cur is not None:
-                cur.clear()
-                cur.appendRow(CURRENT_HEADER)
-                if row is not None:
-                    cur.appendRow([row.cue.index, row.cue.event, row.id,
-                                   row.address, f'{row.time:g}'])
+            cur.clear()
+            cur.appendRow(CURRENT_HEADER)
+            if row is None:
+                cur.appendRow([-1, '', '', '', ''] + blank)
+            else:
+                cur.appendRow([row.cue.index, row.cue.event, row.id, row.address,
+                               _secs(row.time)] + blank)
+        live = [_secs(t)]
+        if row is None:
+            live += ['', '']
+        else:
+            live += [_secs(t - row.time), self.core.display(row.target, st['raw'])]
+        for k, v in enumerate(live, start=LIVE_COLUMNS):
+            if cur[1, k].val != v:                          # only what changed
+                cur[1, k] = v
 
     def _write_resolved(self):
         d = self.comp.op('resolved')
