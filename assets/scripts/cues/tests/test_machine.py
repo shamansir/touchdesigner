@@ -235,6 +235,29 @@ class Internal(unittest.TestCase):
         self.m.toggle_play()
         self.assertFalse(self.comp.par.Play.val)
 
+    def test_play_and_speed_drive_the_media(self):
+        media = Op('/project1/song', 'audiofilein',
+                   [Par('play', 'Toggle', False), Par('speed', 'Float', 1.0)])
+        media.family = 'CHOP'
+        self.comp.par._p['Media'].val = media
+        self.comp.par.Clock = 'media'
+        self.m.toggle_play()
+        self.m.set_speed(1.5)
+        self.m.sync_media()
+        self.assertEqual((media.par.play.val, media.par.speed.val), (True, 1.5))
+        self.assertEqual(self.m.playing(), 1.0)
+        self.m.toggle_play()
+        self.m.sync_media()
+        self.assertFalse(media.par.play.val)
+        self.assertFalse(self.comp.par.Play.val)
+
+    def test_stop_resets(self):
+        self.m.start()
+        self.run.frames(30)
+        self.m.stop()
+        self.assertFalse(self.comp.par.Play.val)
+        self.assertEqual(self.m.t, 0.0)
+
     def test_not_playing_holds_state_at_0(self):
         self.run.frames(10)
         self.assertEqual(self.m.t, 0)

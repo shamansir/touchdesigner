@@ -109,6 +109,70 @@ class TestTracker(unittest.TestCase):
                     self.assertLessEqual(x + tv.text_w(text), cells[-1][2] + 1, text)
 
 
+class TestOptions(unittest.TestCase):
+    ROWS = [('time', 'event', 'ease', 'duration'),
+            ('0', 'level/opacity/0.5'),
+            ('2', '#sw'),
+            ('4', 'level/opacity/0', 'linear', '2'),
+            ('6', 'level/opacity/1')]
+
+    def run_to(self, t, **pars):
+        comp, world, m = scene(self.ROWS, Map0id='sw', Map0address='switch/index/b')
+        comp._children['tracker_view'] = Module()
+        for name in tm.TRACKER_TEXT:
+            comp._children[f'tracker_{name}'] = Table(f'tracker_{name}')
+        for k, v in pars.items():
+            comp.par._p[k] = type(comp.par.Clock)(k, 'Menu', v)
+        m.start()
+        Run(m).until(t)
+        return comp, m
+
+    def all_text(self, comp):
+        return [t for n in tm.TRACKER_TEXT for t in texts(comp, n)]
+
+    def test_shows(self):
+        self.assertTrue(tv.shows('current', 'current'))
+        self.assertFalse(tv.shows('current', 'past'))
+        self.assertTrue(tv.shows('past', 'past'))
+        self.assertFalse(tv.shows('past', 'future'))
+        self.assertTrue(tv.shows('all', 'future'))
+        self.assertFalse(tv.shows('never', 'current'))
+        self.assertTrue(tv.shows('always', 'past'))
+
+    def test_only_current_by_default(self):
+        comp, m = self.run_to(3.0)
+        self.assertEqual(texts(comp, 'dark')[-1], '1 <b>')        # current: #sw
+        self.assertNotIn('0.5', self.all_text(comp))
+        self.assertIn('#sw', texts(comp, 'dark'))
+
+    def test_past_values_fixed(self):
+        comp, m = self.run_to(5.0, Showvalues='past')
+        self.assertIn('0.5', texts(comp, 'dim'))                  # step 0, as it ended
+        self.assertIn('1 <b>', texts(comp, 'dim'))
+        self.assertNotIn('1', texts(comp, 'bright'))              # no future values
+
+    def test_future_values(self):
+        comp, m = self.run_to(1.0, Showvalues='future')
+        bright = texts(comp, 'bright')
+        self.assertIn('1 <b>', bright)
+        self.assertIn('0.5 → 0', bright)                          # an ease: from -> to
+        self.assertIn('1', bright)
+
+    def test_expand_when_current(self):
+        comp, m = self.run_to(3.0, Expandids='current')
+        self.assertIn('switch/index/b', texts(comp, 'dark'))
+        comp, m = self.run_to(5.0, Expandids='current')
+        self.assertIn('#sw', texts(comp, 'dim'))                  # past again: the id
+
+    def test_expand_future_and_always(self):
+        comp, m = self.run_to(1.0, Expandids='future')
+        self.assertIn('switch/index/b', texts(comp, 'bright'))
+        comp, m = self.run_to(5.0, Expandids='future')
+        self.assertIn('#sw', texts(comp, 'dim'))
+        comp, m = self.run_to(5.0, Expandids='always')
+        self.assertIn('switch/index/b', texts(comp, 'dim'))
+
+
 class TestClicks(unittest.TestCase):
 
     def setUp(self):

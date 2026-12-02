@@ -124,6 +124,54 @@ def steps(core, rows):
     return out
 
 
+# --- what a step says ------------------------------------------------------------------
+
+SHOW = ('current', 'past', 'future', 'all')            # Show Values
+EXPAND = ('never', 'current', 'past', 'future', 'always')   # Expand Event IDs
+
+
+def _when(k, current):
+    if current is None:
+        return 'future'
+    return 'past' if k < current else 'current' if k == current else 'future'
+
+
+def shows(option, when):
+    """Whether a step `when` ('past' / 'current' / 'future') gets this: for
+    both menus, 'current' always does, 'past' / 'future' add their side,
+    'all' / 'always' both."""
+    return (when == 'current' and option != 'never') or option in ('all', 'always') \
+        or option == when
+
+
+def event_text(step, when, expand):
+    """The event as written; an #id as its address when Expand Event IDs says so."""
+    r = step.row
+    if step.event.strip().startswith('#') and r.address and shows(expand, when):
+        return r.address
+    return step.event
+
+
+def step_value(core, timeline, items, k, when):
+    """A step's value when it is not current: past -- what it held when the
+    next later step took over (or at the end); future -- what it will set,
+    `from -> to` when it eases."""
+    r = items[k].row
+    if not r.ok or timeline is None:
+        return ''
+    show = getattr(core, 'display_long', core.display)
+    if r.target.kind == core.PULSE:
+        return 'pulse'
+    if when == 'future':
+        to = show(r.target, r.target.value)
+        if r.ease is not None and r.from_value is not None:
+            return f'{show(r.target, r.from_value)} → {to}'
+        return to
+    j = next((i for i, x in enumerate(timeline.times) if x > r.time + 1e-9), None)
+    end = timeline.times[j] if j is not None else timeline.duration
+    return show(r.target, timeline._eval(r, max(end, r.time)))
+
+
 # --- layout ----------------------------------------------------------------------------
 
 BUTTONS = ('play', 'stop', 'restart', 'slower', 'speed', 'faster')
@@ -360,8 +408,12 @@ def paint(lay, items, current, playing):
     return img
 
 
-def labels(lay, items, current, t, value, title, duration, speed):
-    """{colour: [(x, baseline y from the top, text)]} -- one list per Text TOP."""
+def labels(lay, items, current, t, value, title, duration, speed, events=None,
+           values=None):
+    """{colour: [(x, baseline y from the top, text)]} -- one list per Text TOP.
+    events / values: {step: text} for the steps that show something else
+    than the event as written / nothing."""
+    events, values = events or {}, values or {}
     out = {k: [] for k in TEXT_COLORS}
 
     def put(cls, x, cy, text):
@@ -394,8 +446,8 @@ def labels(lay, items, current, t, value, title, duration, speed):
         cls = 'dark' if is_cur else ('dim' if passed or not s.ok else 'bright')
         texts = {'index': str(s.index),
                  'time': clock(t if is_cur else s.time),
-                 'event': s.event,
-                 'value': value if is_cur else ''}
+                 'event': events.get(k, s.event),
+                 'value': value if is_cur else values.get(k, '')}
         for name, (x0, y0, x1, y1) in cells.items():
             cy = (y0 + y1) / 2
             if name == 'event':
@@ -422,7 +474,7 @@ class Tracker:
         self.layout = None
 
     def update(self, core, rows, current_row, t, value, flow, w, h, title, duration,
-               playing, speed=1.0):
+               playing, speed=1.0, show='current', expand='never', timeline=None):
         """-> (image changed, {colour: labels} of the colours whose labels changed)."""
         if rows is not self.rows:
             self.rows, self.items = rows, steps(core, rows)
@@ -434,7 +486,15 @@ class Tracker:
         if drawn:
             self.scene = scene
             self.image = paint(lay, self.items, current, playing)
-        text = labels(lay, self.items, current, t, value, title, duration, speed)
+        events, values = {}, {}
+        for i in range(len(lay.cells)):
+            k = lay.first + i
+            when = _when(k, current)
+            events[k] = event_text(self.items[k], when, expand)
+            if when != 'current' and shows(show, when):
+                values[k] = step_value(core, timeline, self.items, k, when)
+        text = labels(lay, self.items, current, t, value, title, duration, speed,
+                      events, values)
         changed = {k: v for k, v in text.items() if self.text.get(k) != v}
         self.text = text
         return drawn, changed

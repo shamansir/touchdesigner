@@ -24,7 +24,7 @@ TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
 # cues_core.py, trigger_machine.py, tracker_view.py or anchor_editor.py; the Code hash changes by itself.
-VERSION = '0.6.0'
+VERSION = '0.8.0'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
@@ -158,9 +158,12 @@ def _trigger_page(comp):
         help_='From 0: Internal restarts and plays, Media cues to 0 and plays')
     add('Next', lambda n: page.appendPulse(n, label='Next'),
         help_='Jump to the next event and fire it')
+    add('Stop', lambda n: page.appendPulse(n, label='Stop'),
+        help_='Stop playing and go back to 0')
     add('Play', lambda n: page.appendToggle(n, label='play'), False,
-        help_='Internal clock running')
-    add('Speed', lambda n: page.appendFloat(n, label='speed'), 1.0, normMin=0, normMax=4)
+        help_='Playing: the internal clock runs; with Media, the media plays')
+    add('Speed', lambda n: page.appendFloat(n, label='speed'), 1.0, normMin=0, normMax=4,
+        help_='Of the internal clock, or of the media')
     add('Loop', lambda n: page.appendToggle(n, label='loop'), False)
     add('Duration', lambda n: page.appendFloat(n, label='duration (0 = auto)'), 0.0,
         normMin=0, normMax=600, help_='Seconds. 0: the media length, else 60')
@@ -168,6 +171,9 @@ def _trigger_page(comp):
         normMin=0, normMax=2,
         help_='Seconds. A clock step longer than this is a jump: state follows, '
               'pulses and callbacks do not fire')
+    add('Takeaudio', lambda n: page.appendPulse(n, label='Audio from Editor'),
+        help_="Play the Anchor Editor's audio here (the `audio` operator inside): Media, "
+              'Clock and Duration are set from it -- Duration can be changed after')
     add('Callbacks', lambda n: page.appendDAT(n, label='callbacks'),
         help_='A DAT with onEvent / onLoad; empty: the `callbacks` DAT inside')
     add('Reload', lambda n: page.appendPulse(n, label='Reload'))
@@ -295,8 +301,15 @@ def _network(comp, status_channels):
     pexec = ensure_op(comp, parameterexecuteDAT, 'par_exec', 600, -400)
     pexec.text = PAR_EXEC
     pexec.par.op = '..'
-    pexec.par.pars = 'Start Next Reload Capture Clock'
+    pexec.par.pars = 'Start Next Stop Reload Capture Clock Takeaudio'
     pexec.par.onpulse = pexec.par.valuechange = True
+
+    # audio of its own, for Audio from Editor
+    audio = ensure_op(comp, audiofileinCHOP, 'audio', -600, -550)
+    _set(audio, 'play', False)
+    if not str(audio.par.file.eval()).strip():
+        audio.bypass = True                 # silent and error-free until it has a file
+    wire(audio, ensure_op(comp, audiodeviceoutCHOP, 'audio_out', -400, -550))
 
     # reading the media
     info = ensure_op(comp, infoCHOP, 'media_info', -600, -250)
@@ -322,6 +335,11 @@ def _network(comp, status_channels):
 
 
 FLOWS = (('vertical', 'Vertical'), ('horizontal', 'Horizontal'))
+SHOW_VALUES = (('current', 'Only Current'), ('past', 'Past, Current'),
+               ('future', 'Current, Future'), ('all', 'All'))          # = tracker_view.SHOW
+EXPAND_IDS = (('never', "Don't Expand"), ('current', 'Expand When Current'),
+              ('past', 'Past, Current'), ('future', 'Current, Future'),
+              ('always', 'Always Expand'))                              # = tracker_view.EXPAND
 TRACKER_COLORS = {'bright': (0.9, 0.97, 1.0), 'dim': (0.36, 0.45, 0.5),
                   'dark': (0.03, 0.05, 0.06), 'accent': (1.0, 0.84, 0.12)}   # = tracker_view
 TRACKER_CANVAS = '''\
@@ -355,6 +373,12 @@ def _tracker_page(comp):
         m = page.appendMenu('Flow', label='flow')[0]
         m.menuNames, m.menuLabels = [n for n, _ in FLOWS], [l for _, l in FLOWS]
         m.default = m.val = FLOWS[0][0]
+    for name, label, entries in (('Showvalues', 'show values', SHOW_VALUES),
+                                 ('Expandids', 'expand event ids', EXPAND_IDS)):
+        if name not in have:
+            m = page.appendMenu(name, label=label)[0]
+            m.menuNames, m.menuLabels = [n for n, _ in entries], [l for _, l in entries]
+            m.default = m.val = entries[0][0]
     add('Viewerw', lambda n: page.appendInt(n, label='width'), 960, normMin=320, normMax=1920)
     add('Viewerh', lambda n: page.appendInt(n, label='height'), 540, normMin=200, normMax=1080)
     add('Font', lambda n: page.appendStr(n, label='font'), 'Menlo',

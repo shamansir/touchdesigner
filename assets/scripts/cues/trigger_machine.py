@@ -75,7 +75,8 @@ def cook_tracker(comp, script_op):
 def on_par(par):
     m = get(par.owner)
     action = {'Start': m.start, 'Next': m.next, 'Reload': m.force_reload,
-              'Capture': m.capture, 'Clock': m.reset_clock}.get(par.name)
+              'Capture': m.capture, 'Clock': m.reset_clock, 'Stop': m.stop,
+              'Takeaudio': m.take_editor_audio}.get(par.name)
     if action:
         action()
 
@@ -380,17 +381,23 @@ class Machine:
     def reset_clock(self):
         self.prev, self.armed = None, None
 
+    def _set_play(self, on):
+        p = self.comp.par['Play']
+        if p is not None and bool(p.eval()) != bool(on):
+            p.val = bool(on)
+
     def start(self):
+        """From 0, playing."""
         mode = self.mode()
         if mode == 'internal':
             self.t = 0.0
-            self.comp.par.Play = True
         elif mode == 'media':
             if not self.cue_media(0.0, play=True):
                 return
         else:
             print(f'{self.comp.path}: Start -- the clock is a CHOP, start it at its source')
             return
+        self._set_play(True)
         self.armed = [0.0, ARM_FRAMES]
 
     def next(self):
@@ -431,63 +438,99 @@ class Machine:
         mode = self.mode()
         if mode == 'internal':
             self.t = min(t, self.duration)
-            self.comp.par.Play = True
         elif mode == 'media':
             if not self.cue_media(t, play=True):
                 return
         else:
             self.warn('seek-chop', 'jump -- the clock is a CHOP, move it at its source')
             return
+        self._set_play(True)
         self.prev, self.armed = None, [t, ARM_FRAMES]
 
     def stop(self):
         """Stop and go back to 0."""
+        self._set_play(False)
         mode = self.mode()
         if mode == 'internal':
-            self.comp.par.Play = False
             self.t = 0.0
         elif mode == 'media':
-            m = self.media()
-            if m is not None and m.par['play'] is not None:
-                m.par.play = False
+            self.sync_media()
             self.cue_media(0.0, play=False)
         self.prev, self.armed = None, None
 
+    # Play and Speed on the panel are the truth for every clock: the tracker's
+    # buttons set them, and with a media clock they are copied to the media.
+
     def speed(self):
-        if self.mode() == 'media':
-            m = self.media()
-            p = m.par['speed'] if m is not None else None
-            if p is not None:
-                return float(p.eval())
         return float(self._par('Speed', 1.0) or 0.0)
 
     def set_speed(self, v):
-        if self.mode() == 'media':
-            m = self.media()
-            p = m.par['speed'] if m is not None else None
-            if p is not None:
-                p.val = v
-                return
         p = self.comp.par['Speed']
         if p is not None:
             p.val = v
 
     def toggle_play(self):
-        mode = self.mode()
-        if mode == 'internal':
-            self.comp.par.Play = not self.comp.par.Play.eval()
-        elif mode == 'media':
-            m = self.media()
-            p = m.par['play'] if m is not None else None
-            if p is not None:
-                p.val = not p.eval()
+        self._set_play(not self._par('Play', False))
 
+    def sync_media(self):
+        """Media clock: the media plays when Play is on, at Speed."""
+        m = self.media()
+        if m is None:
+            return
+        for name, want in (('play', bool(self._par('Play', False))), ('speed', self.speed())):
+            p = m.par[name]
+            if p is None:
+                continue
+            try:
+                if p.eval() != want:
+                    p.val = want
+            except Exception as e:
+                self.warn(('media', name), f'cannot set {m.path} {name}: {e}')
+
+    def take_editor_audio(self):
+        """Use the Anchor Editor's audio: the `audio` Audio File In here plays
+        it and becomes Media, Clock goes to Media, Duration to its length
+        (change it after, if you want another)."""
+        eds = self.editors()
+        if not eds:
+            print(f'{self.comp.path}: Audio from Editor -- no Anchor Editor has this '
+                  'machine as its Machine')
+            return
+        e = eds[0]
+        ed = e.op('editor').module.get(e)
+        path = ed.audio_path()
+        if not path:
+            print(f'{self.comp.path}: {e.path} has no audio')
+            return
+        a = self.comp.op('audio')
+        if a is None:
+            print(f'{self.comp.path}: no `audio` operator inside -- rebuild with build_cues')
+            return
+        a.par.file = path
+        a.bypass = False
+        pm = a.par['playmode']
+        if pm is not None:
+            _menu_pick(pm, 'seq')
+        # a COMP's own parameters resolve from its parent: the path from there
+        try:
+            self.comp.par.Media = self.comp.parent().relativePath(a)
+        except Exception:
+            self.comp.par.Media = a.path
+        self.comp.par.Clock = 'media'
+        length = ed.peaks.length if ed.peaks is not None else 0.0
+        self.comp.par.Duration = round(length, 3)
+        self.reset_clock()
+        self.reload(force=True)
+        print(f'{self.comp.path}: audio from {e.path}: {path}'
+              + (f' ({length:.3f} s)' if length else ' (length: from the media)'))
     # -- every frame -----------------------------------------------------------
 
     def tick(self, now):
         dt = 0.0 if self.last_now is None else min(max(now - self.last_now, 0.0), MAX_DT)
         self.last_now = now
         self.reload()
+        if self.mode() == 'media':
+            self.sync_media()
 
         t = self.clock_time(dt)
         if t is None:
@@ -542,14 +585,9 @@ class Machine:
     # -- outputs -----------------------------------------------------------------
 
     def playing(self):
-        mode = self.mode()
-        if mode == 'internal':
-            return 1.0 if self._par('Play') else 0.0
-        if mode == 'media':
-            m = self.media()
-            p = m.par['play'] if m is not None else None
-            return 1.0 if p is not None and p.eval() else 0.0
-        return 1.0
+        if self.mode() == 'chop':
+            return 1.0
+        return 1.0 if self._par('Play') else 0.0
 
     def _show(self, t, fired):
         st = self.timeline.status_at(t)
@@ -605,7 +643,10 @@ class Machine:
             flow = str(self._par('Flow', 'vertical')).lower()
             drawn, changed = self.tracker.update(
                 self.core, self.rows, row, t, value, flow, w, h, self.comp.name.upper(),
-                self.duration, self.playing(), self.speed())
+                self.duration, self.playing(), self.speed(),
+                show=str(self._par('Showvalues', 'current')).lower(),
+                expand=str(self._par('Expandids', 'never')).lower(),
+                timeline=self.timeline)
         except Exception:
             text = traceback.format_exc()
             if text != self.tracker_failed:
