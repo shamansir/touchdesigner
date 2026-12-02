@@ -24,12 +24,12 @@ TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
 # cues_core.py, trigger_machine.py, tracker_view.py or anchor_editor.py; the Code hash changes by itself.
-VERSION = '0.8.0'
+VERSION = '0.8.3'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
 TAG = 'cues'
-PAGE_ORDER = ('Trigger', 'Mapping', 'Tracker', 'Version')
+PAGE_ORDER = ('Trigger', 'Play Controls', 'Mapping', 'Tracker', 'Version')
 
 
 def _source_path(rel):
@@ -129,14 +129,100 @@ def stamp_version(comp, rels=TRIGGER_CODE):
 
 # --- the panel --------------------------------------------------------------------------
 
-def _trigger_page(comp):
-    page = get_page(comp, 'Trigger')
-    have = custom_names(comp)
+PLAY_PAGE = 'Play Controls'
 
-    def add(name, make, default=None, help_=None, **attrs):
+
+def _trigger_specs():
+    """[(page, name, make(page, name), default, help, attrs)] -- the order on each page."""
+    def pulse(label):
+        return lambda pg, n: pg.appendPulse(n, label=label)
+
+    def toggle(label):
+        return lambda pg, n: pg.appendToggle(n, label=label)
+
+    def flt(label):
+        return lambda pg, n: pg.appendFloat(n, label=label)
+
+    def clock(pg, n):
+        m = pg.appendMenu(n, label='clock')
+        m[0].menuNames, m[0].menuLabels = [a for a, _ in CLOCKS], [b for _, b in CLOCKS]
+        return m
+
+    T, P = 'Trigger', PLAY_PAGE
+    return [
+        (T, 'Clock', clock, CLOCKS[0][0], None, {}),
+        (T, 'Media', lambda pg, n: pg.appendOP(n, label='media'), None,
+         'Audio File In CHOP or Movie File In TOP: the clock when Clock is Media, '
+         'and the duration when Duration is 0. A path is read from the parent of this '
+         'COMP (a sibling: its name)', {}),
+        (T, 'Takeaudio', pulse('Audio from Anchor Editor'), None,
+         "Play the Anchor Editor's audio here (the `audio` operator inside): Media, "
+         'Clock and Duration are set from it -- Duration can be changed after', {}),
+        (T, 'Jump', flt('jump threshold'), 0.5,
+         'Seconds. The clock moving forward by at most this in one frame is playback: '
+         'the pulses and callbacks it passes fire. A longer move is a jump (seek, Next, '
+         'a hitch): the state follows, nothing it skips fires', {'normMin': 0, 'normMax': 2}),
+        (T, 'Callbacks', lambda pg, n: pg.appendDAT(n, label='callbacks'), None,
+         'A DAT with onEvent / onLoad; empty: the `callbacks` DAT inside', {}),
+        (T, 'Reload', pulse('Reload'), None, None, {}),
+        (T, 'Capture', pulse('Capture Baseline'), None,
+         "Take every target's present value as its value before its first event", {}),
+        (P, 'Start', pulse('Start'), None, 'From 0, playing', {}),
+        (P, 'Stop', pulse('Stop'), None, 'Stop playing and go back to 0', {}),
+        (P, 'Next', pulse('Next'), None, 'Jump to the next event and fire it', {}),
+        (P, 'Play', toggle('play'), False,
+         'Playing: the internal clock runs; with Media, the media plays', {}),
+        (P, 'Speed', flt('speed'), 1.0, 'Of the internal clock, or of the media',
+         {'normMin': 0, 'normMax': 4}),
+        (P, 'Loop', toggle('loop'), False, 'Internal clock: start over at the end', {}),
+        (P, 'Duration', flt('duration (0 = auto)'), 0.0,
+         'Seconds. 0: the media length, else 60', {'normMin': 0, 'normMax': 600}),
+    ]
+
+
+def _capture(p):
+    """What to put back on a recreated parameter: its expression, bind or value."""
+    mode = str(getattr(p, 'mode', ''))
+    out = {'mode': mode}
+    for k in ('expr', 'bindExpr', 'val'):
+        try:
+            out[k] = getattr(p, k)
+        except Exception:
+            pass
+    return out
+
+
+def _restore(p, saved):
+    mode = saved.get('mode', '')
+    try:
+        if 'EXPR' in mode and saved.get('expr'):
+            p.expr = saved['expr']
+        elif 'BIND' in mode and saved.get('bindExpr'):
+            p.bindExpr = saved['bindExpr']
+        elif 'val' in saved and not p.isPulse:
+            p.val = saved['val']
+    except Exception as e:
+        print(f'  !! {p.owner.path}: could not restore {p.name} ({e})')
+
+
+def _trigger_page(comp):
+    """The Trigger and Play Controls pages. A parameter found on another page
+    (an older build) is made again on its page, its value / expression kept."""
+    specs = _trigger_specs()
+    moved = {}
+    for page_name, name, *_ in specs:
+        p = comp.par[name]
+        if p is not None and p.page.name != page_name:
+            moved[name] = _capture(p)
+            p.destroy()
+    if moved:
+        print(f'  {comp.path}: moved {sorted(moved)} to their pages')
+    have = custom_names(comp)
+    for page_name, name, make, default, help_, attrs in specs:
+        page = get_page(comp, page_name)
         if name in have:
-            return
-        p = make(name)[0]
+            continue
+        p = make(page, name)[0]
         for k, v in attrs.items():
             setattr(p, k, v)
         if default is not None:
@@ -146,39 +232,17 @@ def _trigger_page(comp):
                 p.help = help_
             except Exception:
                 pass
-
-    if 'Clock' not in have:
-        m = page.appendMenu('Clock', label='clock')[0]
-        m.menuNames, m.menuLabels = [n for n, _ in CLOCKS], [l for _, l in CLOCKS]
-        m.default = m.val = CLOCKS[0][0]
-    add('Media', lambda n: page.appendOP(n, label='media'),
-        help_='Audio File In CHOP or Movie File In TOP: the clock when Clock is Media, '
-              'and the duration when Duration is 0')
-    add('Start', lambda n: page.appendPulse(n, label='Start'),
-        help_='From 0: Internal restarts and plays, Media cues to 0 and plays')
-    add('Next', lambda n: page.appendPulse(n, label='Next'),
-        help_='Jump to the next event and fire it')
-    add('Stop', lambda n: page.appendPulse(n, label='Stop'),
-        help_='Stop playing and go back to 0')
-    add('Play', lambda n: page.appendToggle(n, label='play'), False,
-        help_='Playing: the internal clock runs; with Media, the media plays')
-    add('Speed', lambda n: page.appendFloat(n, label='speed'), 1.0, normMin=0, normMax=4,
-        help_='Of the internal clock, or of the media')
-    add('Loop', lambda n: page.appendToggle(n, label='loop'), False)
-    add('Duration', lambda n: page.appendFloat(n, label='duration (0 = auto)'), 0.0,
-        normMin=0, normMax=600, help_='Seconds. 0: the media length, else 60')
-    add('Jump', lambda n: page.appendFloat(n, label='jump threshold'), 0.5,
-        normMin=0, normMax=2,
-        help_='Seconds. A clock step longer than this is a jump: state follows, '
-              'pulses and callbacks do not fire')
-    add('Takeaudio', lambda n: page.appendPulse(n, label='Audio from Editor'),
-        help_="Play the Anchor Editor's audio here (the `audio` operator inside): Media, "
-              'Clock and Duration are set from it -- Duration can be changed after')
-    add('Callbacks', lambda n: page.appendDAT(n, label='callbacks'),
-        help_='A DAT with onEvent / onLoad; empty: the `callbacks` DAT inside')
-    add('Reload', lambda n: page.appendPulse(n, label='Reload'))
-    add('Capture', lambda n: page.appendPulse(n, label='Capture Baseline'),
-        help_="Take every target's present value as its value before its first event")
+        if name in moved:
+            _restore(p, moved[name])
+    # labels and help of what already existed (a rename reaches old builds too)
+    for page_name, name, make, default, help_, attrs in specs:
+        p = comp.par[name]
+        if p is not None and help_:
+            try:
+                p.help = help_
+            except Exception:
+                pass
+    comp.par.Takeaudio.label = 'Audio from Anchor Editor'
 
 
 MAP_BLOCK = (('id', 'id'), ('address', 'address'))
@@ -522,8 +586,9 @@ def _editor_pages(comp):
         help_='Replace the cue table with the file')
     add('Save', lambda n: page.appendPulse(n, label='Save'))
     add('Autosave', lambda n: page.appendToggle(n, label='save after each edit'), False)
-    add('Ffmpeg', lambda n: page.appendFile(n, label='ffmpeg'),
+    add('Ffmpeg', lambda n: page.appendFile(n, label='ffmpeg path (optional)'),
         help_='Path to ffmpeg, for the waveform of non-wav audio; empty: looked for')
+    comp.par.Ffmpeg.label = 'ffmpeg path (optional)'      # also on older builds
     add('Reloadaudio', lambda n: page.appendPulse(n, label='Reload Audio'))
     add('Logkeys', lambda n: page.appendToggle(n, label='log keys'), False,
         help_='Print every key the editor gets, with whether the mouse is inside')

@@ -161,9 +161,10 @@ Loop, wraps and fires what is at 0 again.
 **Play** and **Speed** are the truth for both Internal and Media: the
 tracker's buttons set them (so the parameters always show the state), and with
 a Media clock they are copied to the media's `play` / `speed` every frame — the
-media's own Play is driven, not read. **Stop**: Play off, back to 0.
+media's own Play is driven, not read. When Media changes, the media left
+behind is stopped. **Stop**: Play off, back to 0.
 
-**Audio from Editor** (pulse): the Anchor Editor whose Machine is this one
+**Audio from Anchor Editor** (pulse): the Anchor Editor whose Machine is this one
 gives its audio file to the `audio` Audio File In inside (heard through
 `audio_out`; bypassed until then); Media becomes the path to it from the parent (`trigger_machine/audio` — a COMP's own parameters resolve from its parent), Clock Media,
 Duration the audio length — a value of its own, so it can be changed after.
@@ -176,7 +177,8 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 |---|---|
 | inputs | 0 cue table DAT · 1 mapping DAT · 2 clock CHOP |
 | outputs | 0 status CHOP · 1 `resolved` DAT (every row: time in seconds, id, address, status, note, ease) · 2 `current` DAT |
-| Trigger page | Clock, Media, Start, Next, Stop, Play, Speed, Loop, Duration (0 = auto), Jump threshold, Audio from Editor, Callbacks, Reload, Capture Baseline |
+| Trigger page | Clock, Media (a path is read from the COMP's parent), Audio from Anchor Editor, Jump threshold, Callbacks, Reload, Capture Baseline |
+| Play Controls page | Start, Stop, Next, Play, Speed, Loop, Duration (0 = auto). Older builds: these are made again here, values and expressions kept |
 | Mapping page | `Map` sequence of id / address (8 fixed pairs where sequences can't be made) |
 | Tracker page | Flow (vertical / horizontal); **Show Values**: Only Current · Past, Current · Current, Future · All — a past step shows what it held when the next later step took over (dimmed), a future one what it will set (`from → to` when it eases); **Expand Event IDs**: Don't · When Current · Past, Current · Current, Future · Always — an `#id` shown as its address; width, height, Font (monospaced) |
 | viewer | the `ui` panel showing the **tracker view** (`tracker_view.py`): one step per timed row in time order — index, time, event, and a value cell. Current step: filled with the anchor colour (the editor's hue), its time counting up, its value now — a Switch `2 <drums>`, between inputs `intro <1.33> drums`, a menu `3 <add>`; passed steps dimmed; ahead: dark with the anchor colour as border; not ok: red border; an ease: a plot of its curve. Scrolls to keep the current step a third in. Cells are a numpy image redrawn when the step, rows or size change; text is one Text TOP per colour (text placed by its baseline; Menlo 14 ≈ 10.6 px a character, text cut with `~` to its cell) |

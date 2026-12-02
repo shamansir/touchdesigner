@@ -473,9 +473,22 @@ class Machine:
         self._set_play(not self._par('Play', False))
 
     def sync_media(self):
-        """Media clock: the media plays when Play is on, at Speed."""
+        """Media clock: the media plays when Play is on, at Speed. A media
+        operator left behind (Media changed) is stopped."""
         m = self.media()
+        old = getattr(self, 'last_media', None)
+        if old is not None and old is not m:
+            try:
+                if old.par['play'] is not None:
+                    old.par.play = False
+                print(f'{self.comp.path}: Media is now {m.path if m is not None else "none"}'
+                      f' -- stopped {old.path}')
+            except Exception:
+                pass
+        self.last_media = m
         if m is None:
+            self.warn('no-media', 'Clock is Media but Media is empty or not found -- '
+                      'Play does nothing')
             return
         for name, want in (('play', bool(self._par('Play', False))), ('speed', self.speed())):
             p = m.par[name]
@@ -496,6 +509,9 @@ class Machine:
             print(f'{self.comp.path}: Audio from Editor -- no Anchor Editor has this '
                   'machine as its Machine')
             return
+        if len(eds) > 1:
+            print(f'{self.comp.path}: {len(eds)} Anchor Editors follow this machine, '
+                  f'taking {eds[0].path}: {[x.path for x in eds]}')
         e = eds[0]
         ed = e.op('editor').module.get(e)
         path = ed.audio_path()
@@ -511,17 +527,21 @@ class Machine:
         pm = a.par['playmode']
         if pm is not None:
             _menu_pick(pm, 'seq')
-        # a COMP's own parameters resolve from its parent: the path from there
-        try:
-            self.comp.par.Media = self.comp.parent().relativePath(a)
-        except Exception:
-            self.comp.par.Media = a.path
+        # how a COMP's own OP parameter reads a path differs: keep the first
+        # spelling that finds the operator (from the parent, absolute, from itself)
+        for path_ in (f'{self.comp.name}/{a.name}', a.path, f'./{a.name}'):
+            self.comp.par.Media = path_
+            if self.comp.par.Media.eval() == a:
+                break
+        else:
+            print(f'{self.comp.path}: Media cannot be pointed at {a.path} -- set it by hand')
         self.comp.par.Clock = 'media'
         length = ed.peaks.length if ed.peaks is not None else 0.0
         self.comp.par.Duration = round(length, 3)
         self.reset_clock()
         self.reload(force=True)
-        print(f'{self.comp.path}: audio from {e.path}: {path}'
+        print(f'{self.comp.path}: audio from {e.path}: {path} -> {a.path}, '
+              f'Media = {self.comp.par.Media.eval()}'
               + (f' ({length:.3f} s)' if length else ' (length: from the media)'))
     # -- every frame -----------------------------------------------------------
 
