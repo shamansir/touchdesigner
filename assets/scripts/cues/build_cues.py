@@ -24,7 +24,7 @@ TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
 # cues_core.py, trigger_machine.py, tracker_view.py or anchor_editor.py; the Code hash changes by itself.
-VERSION = '0.9.0'
+VERSION = '0.10.0'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
@@ -162,6 +162,10 @@ def _trigger_specs():
          'Seconds. The clock moving forward by at most this in one frame is playback: '
          'the pulses and callbacks it passes fire. A longer move is a jump (seek, Next, '
          'a hitch): the state follows, nothing it skips fires', {'normMin': 0, 'normMax': 2}),
+        (T, 'Makedemo', pulse('Create Demo Scene'), None,
+         'A demo scene next to this machine: three colours switched, levelled and '
+         "composited by `demo_cues`, on TD's sample music. Connected only when input 0 "
+         'is free (or already demo_cues); else created beside it, nothing changed here', {}),
         (T, 'Callbacks', lambda pg, n: pg.appendDAT(n, label='callbacks'), None,
          'A DAT with onEvent / onLoad; empty: the `callbacks` DAT inside', {}),
         (T, 'Reload', pulse('Reload'), None, None, {}),
@@ -395,7 +399,7 @@ def _network(comp, status_channels):
     pexec = ensure_op(comp, parameterexecuteDAT, 'par_exec', 600, -400)
     pexec.text = PAR_EXEC
     pexec.par.op = '..'
-    pexec.par.pars = 'Start Next Stop Reload Capture Clock Takeaudio'
+    pexec.par.pars = 'Start Next Stop Reload Capture Clock Takeaudio Makedemo'
     pexec.par.onpulse = pexec.par.valuechange = True
 
     # audio of its own, for Audio from Editor
@@ -784,71 +788,17 @@ def build_editor(dest, machine=None, cues=None, name='anchor_editor', tox=False)
 
 # --- a scene to try it on ------------------------------------------------------------------
 
-DEMO_AUDIO = 'Audio/JeremyCaulfield_www.dumb-unit.com.mp3'    # TD's Samples folder, 70 s
-DEMO_CUES = [
-    ('time', 'event', 'ease', 'duration'),
-    ('0', '#intro', '', ''),
-    ('4', 'demo_level/opacity/0.3', 'easeInOutCubic', '3'),
-    ('12', '#drums', '', ''),
-    ('25%', 'demo_level/opacity/1', 'easeOutBack', '2'),
-    ('24', '#bass', 'linear', '4'),
-    ('0:36', 'demo_comp/operand/add', '', ''),
-    ('44', '#outro', '', ''),
-    ('48', 'demo_switch/index/intro', 'easeInOutSine', ''),   # until 56
-    ('56', 'demo_comp/operand/over', '', ''),
-]
-DEMO_MAP = [('intro', 'demo_switch/index/intro'), ('drums', 'demo_switch/index/drums'),
-            ('bass', 'demo_switch/index/bass')]
-DEMO_COLORS = {'intro': (0.9, 0.3, 0.2), 'drums': (0.2, 0.8, 0.4), 'bass': (0.3, 0.4, 0.95)}
-
-
 def build_demo(dest, x=0, y=-600):
     """Three colours switched, levelled and composited by a Trigger Machine
     following TD's sample music (70 s) as its media clock, and an Anchor Editor
-    on the same cues. `#outro` is deliberately not mapped -- it shows up as
-    `unknown id` and still reaches onEvent. Press Start."""
-    def make(optype, name, dx, dy):
-        o = dest.op(name) or dest.create(optype, name)
-        o.nodeX, o.nodeY = x + dx, y + dy
-        return o
-
-    sw = make(switchTOP, 'demo_switch', 200, 0)
-    sw.par.blend = True
-    for i, (name, rgb) in enumerate(DEMO_COLORS.items()):
-        c = make(constantTOP, name, 0, 150 - 150 * i)
-        c.par.colorr, c.par.colorg, c.par.colorb = rgb
-        append_input(sw, c)
-    level = make(levelTOP, 'demo_level', 400, 0)
-    wire(sw, level)
-    noise = make(noiseTOP, 'demo_noise', 400, -200)
-    comp = make(compositeTOP, 'demo_comp', 600, 0)
-    append_input(comp, level)
-    append_input(comp, noise)
-
-    cues = make(tableDAT, 'demo_cues', 600, 400)
-    cues.clear()
-    for r in DEMO_CUES:
-        cues.appendRow(list(r))
-
-    audio = make(audiofileinCHOP, 'demo_audio', 600, 600)
-    audio.par.file.expr = f"app.samplesFolder + '/{DEMO_AUDIO}'"
-    _menu(audio, 'playmode', 'seq')
-    _set(audio, 'play', False)
-    out = make(audiodeviceoutCHOP, 'demo_out', 800, 600)
-    wire(audio, out)
-
+    on the same cues. The scene itself is the machine's Create Demo Scene
+    (trigger_machine.make_demo). Press Start."""
     tm = build_trigger(dest)
-    tm.nodeX, tm.nodeY = x + 850, y + 250
-    wire(cues, tm)
-    tm.op('machine').module.set_mapping(tm, DEMO_MAP)
-    tm.par.Media = audio.path
-    tm.par.Duration = 0
-    tm.par.Loop = False
-    tm.par.Clock = 'media'
-    tm.op('machine').module.get(tm).reload(force=True)
-
+    if tm.nodeX == 0 and tm.nodeY == 0:
+        tm.nodeX, tm.nodeY = x + 850, y + 250
+    cues = tm.op('machine').module.make_demo(tm)
     ed = build_editor(dest, machine=tm, cues=cues)
-    ed.nodeX, ed.nodeY = x + 1100, y + 250
-    print('demo: press Start on', tm.path, '-- the viewer shows how every row resolved;',
-          f'open {ed.path} (right-click > View...) to edit the anchors')
+    ed.nodeX, ed.nodeY = tm.nodeX + 250, tm.nodeY
+    print('demo: press Start on', tm.path, '-- or open', ed.path,
+          '(right-click > View...) to edit the anchors')
     return tm

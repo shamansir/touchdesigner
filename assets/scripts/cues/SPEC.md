@@ -177,7 +177,8 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 |---|---|
 | inputs | 0 cue table DAT · 1 mapping DAT · 2 clock CHOP |
 | outputs | 0 status CHOP · 1 `resolved` DAT (every row: time in seconds, id, address, status, note, ease) · 2 `current` DAT |
-| Trigger page | Clock, Media (a path is read from the COMP's parent), Audio from Anchor Editor, Jump threshold, Callbacks, Reload, Capture Baseline |
+| Trigger page | Clock, Media (a path is read from the COMP's parent), Audio from Anchor Editor, Jump threshold, **Create Demo Scene**, Callbacks, Reload, Capture Baseline |
+| Create Demo Scene | `make_demo`: colours → `demo_switch` → `demo_level` → `demo_comp`, `demo_audio` (TD's sample music) → `demo_out`, and a `demo_cues` table, beside the machine. Input 0 free (or fed by `demo_cues`): connected, demo ids merged into the Mapping (others kept), Media / Clock / Duration set. Input 0 fed by anything else: the table is made beside the machine (`demo_cues1`… if taken), nothing connected or changed, the Textport says how to use it. `build_demo` = this + an Anchor Editor |
 | Play Controls page | Start, Stop, Next, Play, Speed, Loop, Duration (0 = auto), **Position** (0–1: written every frame while it is a plain value; set by hand, expression or export, it seeks). Older builds: these are made again here, values and expressions kept |
 | Mapping page | `Map` sequence of id / address (8 fixed pairs where sequences can't be made) |
 | Tracker page | Flow (vertical / horizontal); **Show Values**: Only Current · Past, Current · Current, Future · All — a past step shows what it held when the next later step took over (dimmed), a future one what it will set (`from → to` when it eases); **Expand Event IDs**: Don't · When Current · Past, Current · Current, Future · Always — an `#id` shown as its address; width, height, Font (monospaced) |

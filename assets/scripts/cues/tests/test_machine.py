@@ -451,5 +451,81 @@ class Mapping(unittest.TestCase):
         self.assertEqual(m.rows[0].time, 10)
 
 
+class Demo(unittest.TestCase):
+
+    def test_plan(self):
+        self.assertEqual(tm.demo_plan(None, {'demo_cues'}), ('demo_cues', True))
+        self.assertEqual(tm.demo_plan('demo_cues', {'demo_cues'}), ('demo_cues', True))
+        self.assertEqual(tm.demo_plan('my_cues', {'my_cues'}), ('demo_cues', False))
+        self.assertEqual(tm.demo_plan('my_cues', {'demo_cues', 'demo_cues1'}),
+                         ('demo_cues2', False))
+
+    def test_merge_mapping_keeps_other_ids(self):
+        comp, _, m = scene(CUES)
+        for i in range(1, 4):
+            for k in ('id', 'address'):
+                p = Par(f'Map{i}{k}', 'Str', '', owner=comp)
+                comp.par._p[p.name] = p
+                comp.customPars.append(p)
+        tm.set_mapping(comp, [('mine', 'level/opacity/1'), ('drums', 'old/address')])
+        tm._merge_mapping(comp, [('drums', 'demo_switch/index/drums')])
+        pairs = [(a.val, b.val) for a, b in tm.map_blocks(comp)]
+        self.assertIn(('mine', 'level/opacity/1'), pairs)
+        self.assertIn(('drums', 'demo_switch/index/drums'), pairs)
+        self.assertNotIn(('drums', 'old/address'), pairs)
+
+    def _world(self, fed_by=None):
+        from unittest import mock
+        names = {}
+
+        def create(optype, name):
+            o = mock.MagicMock(name=name)
+            o.name, o.path, o.inputs = name, f'/project1/{name}', []
+            names[name] = o
+            return o
+        dest = mock.MagicMock()
+        dest.op.side_effect = lambda n: names.get(n)
+        dest.create.side_effect = create
+        dest.children = property(lambda s: list(names.values()))
+        type(dest).children = mock.PropertyMock(side_effect=lambda: list(names.values()))
+        comp = mock.MagicMock()
+        comp.path, comp.nodeX, comp.nodeY = '/project1/trigger_machine', 850, 250
+        comp.parent.return_value = dest
+        conn = mock.MagicMock()
+        if fed_by is not None:
+            src = create(None, fed_by)
+            conn.connections = [mock.MagicMock(owner=src)]
+        else:
+            conn.connections = []
+        comp.inputConnectors = [conn]
+        for t in ('switchTOP', 'constantTOP', 'levelTOP', 'noiseTOP', 'compositeTOP',
+                  'audiofileinCHOP', 'audiodeviceoutCHOP', 'tableDAT'):
+            setattr(tm, t, t)
+        return comp, conn, names
+
+    def test_make_demo_connects_when_free(self):
+        from unittest import mock
+        comp, conn, names = self._world()
+        with mock.patch.object(tm, '_merge_mapping') as merge, \
+                mock.patch.object(tm, 'get') as get:
+            cues = tm.make_demo(comp)
+        self.assertEqual(cues.name, 'demo_cues')
+        conn.connect.assert_called_once_with(cues)
+        merge.assert_called_once()
+        get.return_value._point_media.assert_called_once_with(names['demo_audio'])
+
+    def test_make_demo_beside_when_fed(self):
+        from unittest import mock
+        comp, conn, names = self._world(fed_by='my_cues')
+        with mock.patch.object(tm, '_merge_mapping') as merge, \
+                mock.patch.object(tm, 'get') as get:
+            cues = tm.make_demo(comp)
+        self.assertEqual(cues.name, 'demo_cues')
+        conn.connect.assert_not_called()
+        merge.assert_not_called()
+        get.return_value._point_media.assert_not_called()
+        self.assertEqual((cues.nodeX, cues.nodeY), (600, 450))     # beside the machine
+
+
 if __name__ == '__main__':
     unittest.main()

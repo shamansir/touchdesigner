@@ -76,7 +76,8 @@ def on_par(par):
     m = get(par.owner)
     action = {'Start': m.start, 'Next': m.next, 'Reload': m.force_reload,
               'Capture': m.capture, 'Clock': m.reset_clock, 'Stop': m.stop,
-              'Takeaudio': m.take_editor_audio}.get(par.name)
+              'Takeaudio': m.take_editor_audio,
+              'Makedemo': lambda: make_demo(par.owner)}.get(par.name)
     if action:
         action()
 
@@ -864,6 +865,118 @@ class Machine:
             f(self.comp, *args)
         except Exception:
             print(f'{self.comp.path}: callbacks {name} failed\n{traceback.format_exc()}')
+
+
+# --- a scene to try it on -----------------------------------------------------------------
+
+DEMO_AUDIO = 'Audio/JeremyCaulfield_www.dumb-unit.com.mp3'    # TD's Samples folder, 70 s
+DEMO_CUES = [
+    ('time', 'event', 'ease', 'duration'),
+    ('0', '#intro', '', ''),
+    ('4', 'demo_level/opacity/0.3', 'easeInOutCubic', '3'),
+    ('12', '#drums', '', ''),
+    ('25%', 'demo_level/opacity/1', 'easeOutBack', '2'),
+    ('24', '#bass', 'linear', '4'),
+    ('0:36', 'demo_comp/operand/add', '', ''),
+    ('44', '#outro', '', ''),                  # not mapped: `unknown id`, still reaches onEvent
+    ('48', 'demo_switch/index/intro', 'easeInOutSine', ''),   # until 56
+    ('56', 'demo_comp/operand/over', '', ''),
+]
+DEMO_MAP = [('intro', 'demo_switch/index/intro'), ('drums', 'demo_switch/index/drums'),
+            ('bass', 'demo_switch/index/bass')]
+DEMO_COLORS = {'intro': (0.9, 0.3, 0.2), 'drums': (0.2, 0.8, 0.4), 'bass': (0.3, 0.4, 0.95)}
+
+
+def demo_plan(fed_by, taken):
+    """(table name, connect?) for Create Demo Scene. fed_by: the name of what
+    feeds input 0 (None: nothing); taken: names already in the parent. Input
+    0 free, or fed by demo_cues: that table, connected. Else a new table
+    beside it, not connected -- the machine's setup is left alone."""
+    if fed_by is None or fed_by == 'demo_cues':
+        return 'demo_cues', True
+    name, k = 'demo_cues', 1
+    while name in taken:
+        name, k = f'demo_cues{k}', k + 1
+    return name, False
+
+
+def _fed_by(comp):
+    try:
+        c = comp.inputConnectors[0].connections
+        return c[0].owner if c else None
+    except Exception:
+        return None
+
+
+def _merge_mapping(comp, pairs):
+    """Add (or update) these ids on the Mapping page, keeping the others."""
+    have = [(k, v) for k, v in ((str(a.eval()), str(b.eval())) for a, b in map_blocks(comp))]
+    out = [(k, v) for k, v in have if k and k.lstrip('#') not in {i for i, _ in pairs}]
+    set_mapping(comp, out + list(pairs) + [('', '')] * max(0, len(have) - len(out) - len(pairs)))
+
+
+def make_demo(comp):
+    """The demo scene beside this Trigger Machine (its parent), see demo_plan.
+    Returns the cue table."""
+    dest = comp.parent()
+    x0, y0 = comp.nodeX - 850, comp.nodeY - 250
+
+    def make(optype, name, dx, dy):
+        o = dest.op(name)
+        if o is None:
+            o = dest.create(optype, name)
+            o.nodeX, o.nodeY = x0 + dx, y0 + dy
+        return o
+
+    def feed(dst, src):
+        if src not in dst.inputs:
+            dst.inputConnectors[len(dst.inputConnectors) - 1].connect(src)
+
+    sw = make(switchTOP, 'demo_switch', 200, 0)                     # noqa: F821 -- TD types
+    sw.par.blend = True
+    for i, (name, rgb) in enumerate(DEMO_COLORS.items()):
+        c = make(constantTOP, name, 0, 150 - 150 * i)               # noqa: F821
+        c.par.colorr, c.par.colorg, c.par.colorb = rgb
+        feed(sw, c)
+    level = make(levelTOP, 'demo_level', 400, 0)                    # noqa: F821
+    feed(level, sw)
+    noise = make(noiseTOP, 'demo_noise', 400, -200)                 # noqa: F821
+    cmp = make(compositeTOP, 'demo_comp', 600, 0)                   # noqa: F821
+    feed(cmp, level)
+    feed(cmp, noise)
+    audio = make(audiofileinCHOP, 'demo_audio', 600, 600)          # noqa: F821
+    audio.par.file.expr = f"app.samplesFolder + '/{DEMO_AUDIO}'"
+    _menu_pick(audio.par.playmode, 'seq')
+    feed(make(audiodeviceoutCHOP, 'demo_out', 800, 600), audio)   # noqa: F821
+
+    src = _fed_by(comp)
+    name, connect = demo_plan(src.name if src is not None else None,
+                              {c.name for c in dest.children})
+    cues = dest.op(name)
+    if cues is None:
+        cues = dest.create(tableDAT, name)                          # noqa: F821
+        cues.nodeX, cues.nodeY = (x0 + 600, y0 + 400) if connect else \
+            (comp.nodeX - 250, comp.nodeY + 200)                    # beside the machine
+    cues.clear()
+    for r in DEMO_CUES:
+        cues.appendRow(list(r))
+
+    if not connect:
+        print(f'{comp.path}: Create Demo Scene -- input 0 is fed by {src.path}, so the demo '
+              f'is beside it, not connected: {cues.path}. To try it, wire {cues.name} into '
+              f'input 0, set Media to demo_audio and Clock to Media, and add the ids '
+              f'{[k for k, _ in DEMO_MAP]} on the Mapping page')
+        return cues
+    if src is None:
+        comp.inputConnectors[0].connect(cues)
+    _merge_mapping(comp, DEMO_MAP)
+    get(comp)._point_media(audio)
+    comp.par.Duration = 0
+    comp.par.Loop = False
+    comp.par.Clock = 'media'
+    get(comp).reload(force=True)
+    print(f'{comp.path}: demo scene ready, fed by {cues.path} -- press Start')
+    return cues
 
 
 CALLBACKS_TEMPLATE = '''\
