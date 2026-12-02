@@ -225,6 +225,16 @@ class Internal(unittest.TestCase):
         self.assertEqual([r[6] for r in res[1:]], ['ok', 'ok', 'ok', 'unknown id', 'ok'])
         self.assertEqual(self.comp.op('callbacks').loads, 1)
 
+    def test_seek_jumps_without_firing(self):
+        self.m.start()
+        self.run.frames(5)
+        self.m.seek(2.5)                                  # over the pulse at 1
+        self.run.frames(1)
+        self.assertEqual(self.w['movie'].par.cuepulse.pulses, 0)
+        self.assertEqual(self.w['switch'].par.index.val, 1)          # state followed
+        self.m.toggle_play()
+        self.assertFalse(self.comp.par.Play.val)
+
     def test_not_playing_holds_state_at_0(self):
         self.run.frames(10)
         self.assertEqual(self.m.t, 0)

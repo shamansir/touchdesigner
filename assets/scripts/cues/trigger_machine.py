@@ -49,6 +49,15 @@ def tick(comp, now):
     get(comp).tick(now)
 
 
+def seek(comp, t):
+    """Move the clock to t seconds -- a jump: state follows, nothing fires."""
+    get(comp).seek(t)
+
+
+def toggle_play(comp):
+    get(comp).toggle_play()
+
+
 def on_par(par):
     m = get(par.owner)
     action = {'Start': m.start, 'Next': m.next, 'Reload': m.force_reload,
@@ -384,6 +393,29 @@ class Machine:
             print(f'{self.comp.path}: Next -- the clock is a CHOP, move it at its source')
             return
         self.armed = [target, ARM_FRAMES]
+
+    def seek(self, t):
+        t = max(0.0, float(t))
+        mode = self.mode()
+        if mode == 'internal':
+            self.t = min(t, self.duration)
+        elif mode == 'media':
+            if not self.cue_media(t, play=False):
+                return
+        else:
+            self.warn('seek-chop', 'seek -- the clock is a CHOP, move it at its source')
+            return
+        self.prev, self.armed = None, None          # a jump: fire nothing
+
+    def toggle_play(self):
+        mode = self.mode()
+        if mode == 'internal':
+            self.comp.par.Play = not self.comp.par.Play.eval()
+        elif mode == 'media':
+            m = self.media()
+            p = m.par['play'] if m is not None else None
+            if p is not None:
+                p.val = not p.eval()
 
     # -- every frame -----------------------------------------------------------
 

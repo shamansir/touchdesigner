@@ -1,5 +1,5 @@
-"""Build the cue components. Stage 2: the Trigger Machine (the Anchor Editor
-comes in stage 3). Design: SPEC.md.
+"""Build the cue components: the Trigger Machine and the Anchor Editor.
+Design: SPEC.md.
 
 From the Textport, with this file in a Text DAT (or `mod` of a file-synced one):
 
@@ -7,10 +7,11 @@ From the Textport, with this file in a Text DAT (or `mod` of a file-synced one):
     b.build_trigger(op('/project1'))               # -> /project1/trigger_machine
     b.build_demo(op('/project1'))                  # a small scene to try it on
     b.build_trigger(op('/project1'), tox=True)     # also save components/cues/trigger_machine.tox
+    b.build_editor(op('/project1'), machine=op('/project1/trigger_machine'))
 
-Running build_trigger on an existing Trigger Machine upgrades it in place: its
-parameter values, wiring and `callbacks` DAT are kept, the embedded code and the
-generated parts are rewritten.
+Running build_trigger / build_editor on an existing component upgrades it in
+place: its parameter values, wiring and `callbacks` DAT are kept, the embedded
+code and the generated parts are rewritten.
 """
 
 import hashlib
@@ -22,8 +23,8 @@ HERE = 'assets/scripts/cues'
 TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
-# cues_core.py or trigger_machine.py; the Code hash changes by itself.
-VERSION = '0.3.0'
+# cues_core.py, trigger_machine.py or anchor_editor.py; the Code hash changes by itself.
+VERSION = '0.4.2'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
@@ -47,10 +48,14 @@ def _read(rel):
         return ''
 
 
-def code_hash():
-    """Short hash of the two embedded modules."""
+TRIGGER_CODE = ('cues_core.py', 'trigger_machine.py')
+EDITOR_CODE = ('cues_core.py', 'anchor_editor.py')
+
+
+def code_hash(rels=TRIGGER_CODE):
+    """Short hash of the embedded modules."""
     h = hashlib.sha1()
-    for rel in ('cues_core.py', 'trigger_machine.py'):
+    for rel in rels:
         h.update(_read(rel).encode())
     return h.hexdigest()[:8]
 
@@ -99,19 +104,19 @@ def append_input(dst, src):
     dst.inputConnectors[len(dst.inputConnectors) - 1].connect(src)
 
 
-def sort_pages(comp):
+def sort_pages(comp, order=PAGE_ORDER):
     have = [pg.name for pg in comp.customPages]
     try:
-        comp.sortCustomPages(*([n for n in PAGE_ORDER if n in have]
-                               + [n for n in have if n not in PAGE_ORDER]))
+        comp.sortCustomPages(*([n for n in order if n in have]
+                               + [n for n in have if n not in order]))
     except Exception as e:
         print(f'  !! {comp.path}: could not sort pages ({e})')
 
 
-def stamp_version(comp):
+def stamp_version(comp, rels=TRIGGER_CODE):
     page = get_page(comp, 'Version')
     have = custom_names(comp)
-    values = {'Version': VERSION, 'Code': code_hash(),
+    values = {'Version': VERSION, 'Code': code_hash(rels),
               'Built': time.strftime('%Y-%m-%d %H:%M')}
     for name, value in values.items():
         if name not in have:
@@ -344,11 +349,13 @@ def build_trigger(dest, name='trigger_machine', tox=False):
 
 
 def upgrade(dest, depth=8):
-    """Re-run ensure_trigger on every Trigger Machine under dest."""
-    found = dest.findChildren(tags=[f'{TAG}:trigger'], maxDepth=depth)
-    for c in found:
-        ensure_trigger(c)
-        print(f'  upgraded {c.path}')
+    """Re-run the builder on every Trigger Machine and Anchor Editor under dest."""
+    found = []
+    for tag, ensure in ((f'{TAG}:trigger', ensure_trigger), (f'{TAG}:editor', ensure_editor)):
+        for c in dest.findChildren(tags=[tag], maxDepth=depth):
+            ensure(c)
+            print(f'  upgraded {c.path}')
+            found.append(c)
     return found
 
 
@@ -361,19 +368,223 @@ def export_tox(comp, root=None):
     return path
 
 
+# --- the Anchor Editor ---------------------------------------------------------------------
+
+EDITOR_COLOR = (0.3, 0.6, 0.85)
+EDITOR_PAGES = ('Editor', 'Anchor', 'Version')
+EDITOR_SIZE = (1280, 320)
+
+
+def _adder(page, have):
+    def add(name, make, default=None, help_=None, **attrs):
+        if name in have:
+            return
+        p = make(name)[0]
+        for k, v in attrs.items():
+            setattr(p, k, v)
+        if default is not None:
+            p.default = p.val = default
+        if help_:
+            try:
+                p.help = help_
+            except Exception:
+                pass
+    return add
+
+
+def _editor_pages(comp):
+    have = custom_names(comp)
+    page = get_page(comp, 'Editor')
+    add = _adder(page, have)
+    add('Machine', lambda n: page.appendOP(n, label='machine'),
+        help_='A Trigger Machine (playhead, duration, seeking, statuses), or any CHOP '
+              'with time and duration channels')
+    add('Cues', lambda n: page.appendDAT(n, label='cue table'),
+        help_="The Table DAT to edit; empty: whatever feeds the Machine's first input")
+    add('Audio', lambda n: page.appendFile(n, label='audio'),
+        help_="For the waveform; empty: the file of the Machine's Media operator")
+    add('Duration', lambda n: page.appendFloat(n, label='duration (0 = auto)'), 0.0,
+        normMin=0, normMax=600, help_="Used when there is no Machine: else the audio length, else 60")
+    add('Follow', lambda n: page.appendToggle(n, label='follow playhead'), True,
+        help_='Scroll with the playhead while playing. Scrolling or zooming by hand '
+              'pauses it until the playhead comes into view again (or F)')
+    add('Fit', lambda n: page.appendPulse(n, label='Fit All'))
+    add('Undo', lambda n: page.appendPulse(n, label='Undo'))
+    add('File', lambda n: page.appendFile(n, label='file (.tsv)'))
+    add('Load', lambda n: page.appendPulse(n, label='Load'),
+        help_='Replace the cue table with the file')
+    add('Save', lambda n: page.appendPulse(n, label='Save'))
+    add('Autosave', lambda n: page.appendToggle(n, label='save after each edit'), False)
+    add('Ffmpeg', lambda n: page.appendFile(n, label='ffmpeg'),
+        help_='Path to ffmpeg, for the waveform of non-wav audio; empty: looked for')
+    add('Reloadaudio', lambda n: page.appendPulse(n, label='Reload Audio'))
+    add('Logkeys', lambda n: page.appendToggle(n, label='log keys'), False,
+        help_='Print every key the editor gets, with whether the mouse is inside')
+
+    page = get_page(comp, 'Anchor')
+    add = _adder(page, have)
+    add('Selected', lambda n: page.appendStr(n, label='selected'), readOnly=True)
+    add('Atime', lambda n: page.appendStr(n, label='time'))
+    add('Aevent', lambda n: page.appendStr(n, label='event'))
+    add('Aease', lambda n: page.appendStr(n, label='ease'))
+    add('Aduration', lambda n: page.appendStr(n, label='ease duration'))
+    add('Add', lambda n: page.appendPulse(n, label='Add at Playhead'))
+    add('Delete', lambda n: page.appendPulse(n, label='Delete Selected'))
+
+
+EDITOR_FRAME = '''\
+# Execute callbacks -- GENERATED by build_cues, do not edit.
+# The code is in the `editor` DAT (anchor_editor.py).
+
+def onFrameStart(frame):
+    op('editor').module.tick(parent(), absTime.seconds)
+    return
+'''
+EDITOR_PAR = '''\
+# Parameter Execute callbacks -- GENERATED by build_cues, do not edit.
+
+def onPulse(par):
+    op('editor').module.on_par(par)
+    return
+
+def onValueChange(par, prev):
+    op('editor').module.on_par(par)
+    return
+'''
+EDITOR_KEYS = '''\
+# Keyboard In callbacks -- GENERATED by build_cues, do not edit.
+# Keys act only while the mouse is over the editor.
+
+def onKey(dat, *args):
+    op('editor').module.on_key(parent(), args)
+    return
+'''
+EDITOR_CANVAS = '''\
+# Script TOP callbacks -- GENERATED by build_cues, do not edit.
+# The picture is drawn in the `editor` DAT; this copies it.
+
+def onSetupParameters(scriptOp):
+    return
+
+def onCook(scriptOp):
+    op('editor').module.cook(parent(), scriptOp)
+    return
+'''
+
+
+def _set(o, name, value):
+    p = o.par[name]
+    if p is None:
+        print(f'  !! {o.path}: no parameter {name}')
+        return
+    try:
+        p.val = value
+    except Exception as e:
+        print(f'  !! {o.path}: {name} = {value!r} failed ({e})')
+
+
+def _menu(o, name, needle):
+    """Pick the menu entry of `name` whose name contains `needle`."""
+    p = o.par[name]
+    if p is None:
+        print(f'  !! {o.path}: no parameter {name}')
+        return
+    for i, n in enumerate(p.menuNames):
+        if needle in n.lower():
+            p.menuIndex = i
+            return
+    print(f'  !! {o.path}: {name} has no entry like {needle!r} ({list(p.menuNames)})')
+
+
+def _callbacks_dat(comp, owner, name, text, x, y):
+    """The callbacks DAT of `owner` -- the one TD made with it, or ours."""
+    d = comp.op(name) or ensure_op(comp, textDAT, name, x, y)
+    d.text = text
+    _set(owner, 'callbacks', d.name)
+    return d
+
+
+def _editor_network(comp):
+    ensure_op(comp, textDAT, 'core', -400, -400).text = _read('cues_core.py')
+    ensure_op(comp, textDAT, 'editor', -200, -400).text = _read('anchor_editor.py')
+
+    frame = ensure_op(comp, executeDAT, 'frame', 0, -400)
+    frame.text = EDITOR_FRAME
+    frame.par.framestart = True
+    pexec = ensure_op(comp, parameterexecuteDAT, 'par_exec', 200, -400)
+    pexec.text = EDITOR_PAR
+    pexec.par.op = '..'
+    pexec.par.pars = 'Atime Aevent Aease Aduration Fit Undo Add Delete Load Save Reloadaudio'
+    pexec.par.onpulse = pexec.par.valuechange = True
+
+    keys = ensure_op(comp, keyboardinDAT, 'keys', 400, -400)
+    _callbacks_dat(comp, keys, 'keys_callbacks', EDITOR_KEYS, 400, -550)
+
+    canvas = ensure_op(comp, scriptTOP, 'canvas', -200, 0)
+    _callbacks_dat(comp, canvas, 'canvas_callbacks', EDITOR_CANVAS, -200, -200)
+    labels = ensure_op(comp, tableDAT, 'labels', -200, 200)
+    text = ensure_op(comp, textTOP, 'labels_top', 0, 200)
+    _set(text, 'specdat', labels.name)
+    _set(text, 'text', '')
+    _set(text, 'outputresolution', 'custom')
+    _set(text, 'fontsizex', 11)
+    _set(text, 'alignx', 'left')
+    _set(text, 'aligny', 'center')
+    _set(text, 'bgalpha', 0)
+    view = ensure_op(comp, overTOP, 'view', 200, 100)
+    for i, src in enumerate((text, canvas)):    # input 0 goes over input 1
+        c = view.inputConnectors[i]
+        if not c.connections:
+            c.connect(src)
+    _set(comp, 'top', './' + view.name)      # a COMP's own parameters resolve from its parent
+
+
+def ensure_editor(comp):
+    """Give `comp` (a Container COMP) everything an Anchor Editor has. Idempotent."""
+    _editor_pages(comp)
+    fresh = comp.op('editor') is None
+    _editor_network(comp)
+    if fresh:
+        comp.par.w, comp.par.h = EDITOR_SIZE
+    comp.color = EDITOR_COLOR
+    comp.viewer = True
+    comp.tags = {t for t in comp.tags if not t.startswith(TAG + ':')} \
+        | {TAG, f'{TAG}:editor'}
+    stamp_version(comp, EDITOR_CODE)
+    sort_pages(comp, EDITOR_PAGES)
+    return comp
+
+
+def build_editor(dest, machine=None, cues=None, name='anchor_editor', tox=False):
+    """An Anchor Editor in `dest`, following `machine` and editing `cues`
+    (default: whatever feeds the machine). Open its viewer to use it:
+    right-click > View... gives a window of its own, where the keys work best."""
+    comp = dest.op(name) or dest.create(containerCOMP, name)
+    ensure_editor(comp)
+    if machine is not None:
+        comp.par.Machine = machine.path
+    if cues is not None:
+        comp.par.Cues = cues.path
+    print(f'{comp.path}: Anchor Editor {VERSION} ({code_hash(EDITOR_CODE)})')
+    if tox:
+        export_tox(comp)
+    return comp
+
+
 # --- a scene to try it on ------------------------------------------------------------------
 
+DEMO_AUDIO = 'Audio/JeremyCaulfield_www.dumb-unit.com.mp3'    # TD's Samples folder, 70 s
 DEMO_CUES = [
     ('time', 'event', 'ease', 'duration'),
     ('0', '#intro', '', ''),
-    ('1', 'demo_level/opacity/0.3', 'easeInOutCubic', '1.5'),
-    ('3', '#drums', '', ''),
-    ('25%', 'demo_level/opacity/1', 'easeOutBack', '1'),
-    ('6', '#bass', 'linear', '2'),
-    ('9', 'demo_comp/operand/add', '', ''),
-    ('11', '#outro', '', ''),
-    ('12', 'demo_switch/index/intro', 'easeInOutSine', ''),   # until 14
-    ('14', 'demo_comp/operand/over', '', ''),
+    ('4', 'demo_level/opacity/0.3', 'easeInOutCubic', '3'),
+    ('12', '#drums', '', ''),
+    ('25%', 'demo_level/opacity/1', 'easeOutBack', '2'),
+    ('24', '#bass', 'linear', '4'),
+    ('0:36', 'demo_comp/operand/add', '', ''),
+    ('44', '#outro', '', ''),
+    ('48', 'demo_switch/index/intro', 'easeInOutSine', ''),   # until 56
+    ('56', 'demo_comp/operand/over', '', ''),
 ]
 DEMO_MAP = [('intro', 'demo_switch/index/intro'), ('drums', 'demo_switch/index/drums'),
             ('bass', 'demo_switch/index/bass')]
@@ -381,9 +592,10 @@ DEMO_COLORS = {'intro': (0.9, 0.3, 0.2), 'drums': (0.2, 0.8, 0.4), 'bass': (0.3,
 
 
 def build_demo(dest, x=0, y=-600):
-    """Three colours switched, levelled and composited by a Trigger Machine on
-    its internal clock: 16 s, looping. `#outro` is deliberately not mapped --
-    it shows up as `unknown id` and still reaches onEvent. Press Start."""
+    """Three colours switched, levelled and composited by a Trigger Machine
+    following TD's sample music (70 s) as its media clock, and an Anchor Editor
+    on the same cues. `#outro` is deliberately not mapped -- it shows up as
+    `unknown id` and still reaches onEvent. Press Start."""
     def make(optype, name, dx, dy):
         o = dest.op(name) or dest.create(optype, name)
         o.nodeX, o.nodeY = x + dx, y + dy
@@ -407,13 +619,25 @@ def build_demo(dest, x=0, y=-600):
     for r in DEMO_CUES:
         cues.appendRow(list(r))
 
+    audio = make(audiofileinCHOP, 'demo_audio', 600, 600)
+    audio.par.file.expr = f"app.samplesFolder + '/{DEMO_AUDIO}'"
+    _menu(audio, 'playmode', 'seq')
+    _set(audio, 'play', False)
+    out = make(audiodeviceoutCHOP, 'demo_out', 800, 600)
+    wire(audio, out)
+
     tm = build_trigger(dest)
     tm.nodeX, tm.nodeY = x + 850, y + 250
     wire(cues, tm)
     tm.op('machine').module.set_mapping(tm, DEMO_MAP)
-    tm.par.Duration = 16
-    tm.par.Loop = True
-    tm.par.Clock = 'internal'
+    tm.par.Media = audio.path
+    tm.par.Duration = 0
+    tm.par.Loop = False
+    tm.par.Clock = 'media'
     tm.op('machine').module.get(tm).reload(force=True)
-    print('demo: press Start on', tm.path, '-- the viewer shows how every row resolved')
+
+    ed = build_editor(dest, machine=tm, cues=cues)
+    ed.nodeX, ed.nodeY = x + 1100, y + 250
+    print('demo: press Start on', tm.path, '-- the viewer shows how every row resolved;',
+          f'open {ed.path} (right-click > View...) to edit the anchors')
     return tm

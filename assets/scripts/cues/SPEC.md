@@ -169,6 +169,7 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 | Trigger page | Clock, Media, Start, Next, Play, Speed, Loop, Duration (0 = auto), Jump threshold, Callbacks, Reload, Capture Baseline |
 | Mapping page | `Map` sequence of id / address (8 fixed pairs where sequences can't be made) |
 | Version page | Version, Code (hash of the two embedded modules), Built |
+| for the editor | `seek(comp, t)` (a jump: nothing fires), `toggle_play(comp)` in the `machine` module |
 | inside | `core` (cues_core.py), `machine` (trigger_machine.py), `callbacks` (yours, never overwritten), `frame` Execute DAT, `par_exec`, `media_info`, `status`, `resolved`, `current` |
 
 The table is reloaded whenever the cue or mapping text, the Mapping page or the
@@ -177,18 +178,65 @@ and `playing`.
 
 ## Anchor Editor
 
-- Works with only a duration: ruler and grid, all editing; the media overview is
-  a background layer when it can be rendered (formats: whatever Audio File In
-  reads — approach to be decided before stage 3).
-- Anchors keep their kind: a `%` anchor stays relative when dragged; convert via
-  modifier or context menu. Absolute anchors past the end are shown greyed after
-  an end marker.
-- click: add · drag: move · double-click: edit event · right-click: delete ·
-  tap mode: a key drops an anchor at the playhead.
-- **File** parameter: loads/saves the `.tsv`.
-- **Machine** parameter: a Trigger Machine (or any CHOP with `time` and
-  `duration`) — playhead and duration come from it by reference, not by wire.
-  Its own Duration parameter applies when none is set.
+A Container COMP; its panel is the editor. Top to bottom: **ruler**, **waveform
+with the anchors**, **chips** (one button per anchor, in time order). Built by
+`build_cues.py` (`build_editor`, also in `build_demo`); code `anchor_editor.py`.
+
+- **Machine**: a Trigger Machine (or any CHOP with `time` and `duration`) —
+  playhead, duration and statuses come from it by reference, not by wire;
+  seeking and Play go to it.
+- **Duration**: its own Duration parameter when set; else the Machine's, when
+  that is real (its Duration or Media set, not its 60 s fallback); else the
+  audio length; else 60 s.
+- **Cues**: the Table DAT it edits; empty: whatever feeds the Machine's input 0.
+  Must be a Table DAT without inputs. **File** + Load / Save (or Autosave) for a
+  `.tsv`; a table with Sync to File needs neither.
+- **Audio**: for the waveform; empty: the Machine's Media operator's file,
+  else TD's sample music (`Samples/Audio/JeremyCaulfield…mp3`, 70 s — also
+  the clock of `build_demo`).
+  `.wav` is read directly (8/16/24/32-bit PCM); anything else through `ffmpeg`
+  (Ffmpeg parameter, else PATH, `/opt/homebrew/bin`, `/usr/local/bin`), decoded
+  to 8 kHz mono in the background. Without either it is a timeline without a
+  waveform. Drawn as peak (dark) and RMS (light) per pixel column.
+
+| where | action |
+|---|---|
+| ruler | click / drag: seek (resumes following) |
+| anchor | click: select · drag: move · double-click: select and open the parameters (Anchor page) · right-click: delete |
+| background | drag: scroll · click: deselect · double-click: add an anchor there |
+| chip | click: select and centre it · double-click: open the parameters · right-click: delete |
+| wheel | zoom around the mouse |
+
+Keys, only while the mouse is over the editor (the Keyboard In DAT hears the
+whole TD window — in a network pane keys also reach the network editor, so use
+the floating viewer, right-click › View…):
+
+| key | |
+|---|---|
+| ← → | move the selected anchor 0.1 s; with Shift 0.01 s. Nothing selected: seek ±1 s / 0.1 s |
+| ↑ ↓, Tab | previous / next anchor in time (from the playhead when none is selected) |
+| Delete, Backspace | delete the selected anchor |
+| Ctrl/Cmd+Z | undo (a run of nudges is one step); Ctrl/Cmd+S save |
+| T, Enter | add an anchor at the playhead (tap) |
+| Space | play / pause the Machine |
+| F | follow the playhead again, centred · 0, Home: fit all · + − zoom · Esc deselect |
+
+- Anchors keep their kind when moved: a `%` stays a `%` of the duration, `1:30`
+  stays a clock, `12.5s` keeps its `s`. Times are written to the millisecond.
+- **Delete blanks the row** rather than removing it, so the others keep their
+  index.
+- Hue per anchor from its index (golden-ratio steps: neighbours differ, an
+  anchor keeps its colour). Anchors past the duration are grey, beyond a red end
+  line; rows the Machine could not resolve are dashed with `!`; an ease shows as
+  a band along the bottom.
+- **Follow** (on by default): while playing, the view pages so the playhead
+  stays in it. Scrolling, zooming or picking a chip pauses it until the playhead
+  comes into view again, or F / a ruler click.
+- The **Anchor** page shows the selected row (time, event, ease, ease
+  duration); editing a field writes the table.
+- Redrawn only when something visible changed (a numpy image in a Script TOP,
+  labels through a Text TOP's Specification DAT, combined by an Over TOP as the
+  panel's background).
 
 ## Easing
 
