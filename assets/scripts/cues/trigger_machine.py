@@ -61,6 +61,12 @@ def toggle_play(comp):
     get(comp).toggle_play()
 
 
+def on_key(comp, args):
+    """The `keys` Keyboard In DAT: only to know whether Shift is down for a
+    click on the tracker (panels do not report modifiers)."""
+    get(comp).on_key(args)
+
+
 def cook_tracker(comp, script_op):
     """The `tracker` Script TOP's onCook: copy the tracker picture."""
     get(comp).cook_tracker(script_op)
@@ -206,6 +212,8 @@ class Machine:
         self.warned = set()
         self.tracker = None      # tracker_view.Tracker, made on first use
         self.tracker_failed = ''
+        self.buttons = (False, False)  # the tracker panel's left / right button last frame
+        self.shift = False
 
     # -- panel ---------------------------------------------------------------
 
@@ -417,6 +425,53 @@ class Machine:
             return
         self.prev, self.armed = None, None          # a jump: fire nothing
 
+    def jump(self, t):
+        """Go to t and play on from there, firing what is at t."""
+        t = max(0.0, float(t))
+        mode = self.mode()
+        if mode == 'internal':
+            self.t = min(t, self.duration)
+            self.comp.par.Play = True
+        elif mode == 'media':
+            if not self.cue_media(t, play=True):
+                return
+        else:
+            self.warn('seek-chop', 'jump -- the clock is a CHOP, move it at its source')
+            return
+        self.prev, self.armed = None, [t, ARM_FRAMES]
+
+    def stop(self):
+        """Stop and go back to 0."""
+        mode = self.mode()
+        if mode == 'internal':
+            self.comp.par.Play = False
+            self.t = 0.0
+        elif mode == 'media':
+            m = self.media()
+            if m is not None and m.par['play'] is not None:
+                m.par.play = False
+            self.cue_media(0.0, play=False)
+        self.prev, self.armed = None, None
+
+    def speed(self):
+        if self.mode() == 'media':
+            m = self.media()
+            p = m.par['speed'] if m is not None else None
+            if p is not None:
+                return float(p.eval())
+        return float(self._par('Speed', 1.0) or 0.0)
+
+    def set_speed(self, v):
+        if self.mode() == 'media':
+            m = self.media()
+            p = m.par['speed'] if m is not None else None
+            if p is not None:
+                p.val = v
+                return
+        p = self.comp.par['Speed']
+        if p is not None:
+            p.val = v
+
     def toggle_play(self):
         mode = self.mode()
         if mode == 'internal':
@@ -543,19 +598,26 @@ class Machine:
             if self.tracker is None:
                 self.tracker = view.module.Tracker()
             row = st['current']
-            value = self.core.display(row.target, st['raw']) if row is not None else ''
+            show = getattr(self.core, 'display_long', self.core.display)
+            value = show(row.target, st['raw']) if row is not None else ''
             w = int(self._par('Viewerw', TRACKER_SIZE[0]) or TRACKER_SIZE[0])
             h = int(self._par('Viewerh', TRACKER_SIZE[1]) or TRACKER_SIZE[1])
             flow = str(self._par('Flow', 'vertical')).lower()
             drawn, changed = self.tracker.update(
                 self.core, self.rows, row, t, value, flow, w, h, self.comp.name.upper(),
-                self.duration, self.playing())
+                self.duration, self.playing(), self.speed())
         except Exception:
             text = traceback.format_exc()
             if text != self.tracker_failed:
                 print(f'{self.comp.path}: tracker view failed\n{text}')
             self.tracker_failed = text
             return
+        ui = self.comp.op('ui')
+        if ui is not None:
+            for par, v in (('w', w), ('h', h)):
+                if ui.par[par] is not None and ui.par[par].eval() != v:
+                    ui.par[par].val = v
+            self._tracker_mouse(ui, w, h)
         if drawn:
             top = self.comp.op('tracker')
             if top is not None:
@@ -574,6 +636,82 @@ class Machine:
             d.appendRow(['x', 'y', 'text'])
             for x, y, text in items:
                 d.appendRow([f'{x:.0f}', f'{h - y:.0f}', text])
+
+    def _tracker_mouse(self, ui, w, h):
+        def val(name):
+            try:
+                v = getattr(ui.panel, name)
+                return float(getattr(v, 'val', v) or 0.0)
+            except Exception:
+                return 0.0
+        left, right = val('lselect') > 0.5, val('rselect') > 0.5
+        was_left, was_right = self.buttons
+        self.buttons = (left, right)
+        if (left and not was_left) or (right and not was_right):
+            x, y = val('u') * w, (1.0 - val('v')) * h
+            self.click(x, y, select=(right and not was_right) or self.shift)
+
+    def click(self, x, y, select=False):
+        """A click on the tracker: a button, or a step -- jump there and play
+        on; with Shift (or the right button) select it in the Anchor Editor."""
+        hit = self.tracker.hit(x, y) if self.tracker is not None else None
+        if hit is None:
+            return
+        kind, what = hit
+        if kind == 'button':
+            mod = self.comp.op('tracker_view').module
+            if what == 'play':
+                self.toggle_play()
+            elif what == 'stop':
+                self.stop()
+            elif what == 'restart':
+                self.start()
+            elif what in ('slower', 'faster'):
+                self.set_speed(mod.step_speed(self.speed(), 1 if what == 'faster' else -1))
+            elif what == 'speed':
+                self.set_speed(1.0)
+        elif select:
+            self.select_in_editors(what.index)
+        elif what.time is not None:
+            self.jump(what.time)
+
+    def editors(self):
+        """Anchor Editors near this machine whose Machine is this one."""
+        out = []
+        try:
+            found = self.comp.parent().findChildren(tags=['cues:editor'], maxDepth=4)
+        except Exception:
+            return out
+        for e in found:
+            try:
+                if e.par.Machine.eval() == self.comp:
+                    out.append(e)
+            except Exception:
+                pass
+        return out
+
+    def select_in_editors(self, index):
+        eds = self.editors()
+        if not eds:
+            self.warn('no-editor', 'Shift+click selects in an Anchor Editor -- none has '
+                      'this machine as its Machine')
+        for e in eds:
+            try:
+                e.op('editor').module.select_cue(e, index)
+            except Exception as ex:
+                print(f'{self.comp.path}: could not select in {e.path}: {ex}')
+
+    def on_key(self, args):
+        info = args[0] if len(args) == 1 and hasattr(args[0], 'key') else None
+        if info is not None:
+            key, shift, down = (str(getattr(info, 'key', '')).lower(),
+                                bool(getattr(info, 'shift', False)),
+                                bool(getattr(info, 'state', False)))
+        else:
+            key = str(args[0]).lower() if args else ''
+            shift = bool(args[8]) if len(args) > 8 else False
+            down = bool(args[11]) if len(args) > 11 else False
+        self.shift = down if 'shift' in key else shift
 
     def cook_tracker(self, script_op):
         img = self.tracker.image if self.tracker is not None else None

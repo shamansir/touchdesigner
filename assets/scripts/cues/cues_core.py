@@ -419,6 +419,32 @@ def display(target, value):
     return _number_text(value)
 
 
+def display_long(target, value):
+    """display(), with names next to indices: a Switch index on an input
+    `2 <drums>`, between two while it eases `intro <1.33> drums`; a menu
+    `3 <add>`."""
+    if value is None:
+        return ''
+    kind = target.kind
+    if kind == SWITCH:
+        try:
+            names = [getattr(i, 'name', '') if i is not None else ''
+                     for i in target.op.inputs]
+        except Exception:
+            names = []
+
+        def name(i):
+            return names[i] if 0 <= i < len(names) else '?'
+        v = float(value)
+        lo = math.floor(v + 1e-6)
+        if abs(v - round(v)) < 1e-4:
+            return f'{int(round(v))} <{name(int(round(v)))}>'
+        return f'{name(lo)} <{_number_text(round(v, 2))}> {name(lo + 1)}'
+    if kind == MENU:
+        return f'{int(value)} <{display(target, value)}>'
+    return display(target, value)
+
+
 def _numeric(kind, value):
     """A target value as a CHOP sample."""
     if kind in (NUMBER, SWITCH, MENU, TOGGLE):

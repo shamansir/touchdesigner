@@ -395,6 +395,15 @@ class TestEditor(unittest.TestCase):
         comp.par.Duration.val = 189
         self.assertEqual(ed.pick_duration(60.0), 189.0)  # own Duration beats all
 
+    def test_select_cue_and_seconds(self):
+        ed, comp, _, _ = make()
+        comp.par._p['Aseconds'] = Par('Aseconds', 'Str', '')
+        ae._editors[comp.id] = ed
+        ae.select_cue(comp, 3)                            # the 50% row
+        self.assertEqual(ed.selected, 4)
+        ed.tick(1.0)
+        self.assertEqual(comp.par.Aseconds.val, '5.000 s  (50% of 10 s)')
+
     def test_save_and_load(self):
         ed, comp, table, _ = make()
         path = os.path.join(tempfile.mkdtemp(), 'cues.tsv')

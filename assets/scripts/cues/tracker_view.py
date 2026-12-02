@@ -1,6 +1,6 @@
 """Tracker view of the Trigger Machine -- embedded in the component as the
-`tracker_view` DAT; the `machine` DAT feeds it every frame, and the component's
-viewer shows it.
+`tracker_view` DAT; the `machine` DAT feeds it every frame, the `ui` panel
+(the component's viewer) shows it and reports clicks back.
 
 One step per cue row with a time, in time order: index, time, event (#id or
 address) and, on the current step only, the value now. Vertical flow (rows,
@@ -13,11 +13,13 @@ like a music tracker) or horizontal (columns).
     not ok    red border (passed: dim red)
     ease      a little plot of the easing curve in the event cell
 
+Header: the name, Play/Pause, Stop, Restart, speed - / x / +, the clock.
+
 The anchor colour is the Anchor Editor's: hue from the cue index.
 
-The picture (rounded cells, glyphs) is a numpy image, drawn only when the
-rows, the current step, the scroll or the size change; the text is four
-lists of labels, one per colour (TEXT_COLORS), for one Text TOP each.
+The picture (rounded cells, buttons, glyphs) is a numpy image, drawn only when
+something in it changes; the text is four lists of labels, one per colour
+(TEXT_COLORS), for one Text TOP each.
 Design: SPEC.md. Tests: tests/test_tracker.py.
 """
 
@@ -26,21 +28,28 @@ import math
 
 import numpy as np
 
+# Text TOP metrics, measured in TD (Menlo, font size 14): a character is about
+# 10.6 px wide, and a label's y is its baseline -- BASELINE below the middle.
 FONT = 14
-CHAR_W = 8.4            # a Menlo character at FONT, pixels
-ROW_H = 26
+CHAR_W = 10.6
+BASELINE = 6.0
+
+ROW_H = 28
 GAP = 5
 PAD = 12                # around the frame
-INSET = 10              # inside the frame
-HEAD = 40               # title strip
+INSET = 12              # inside the frame
+HEAD = 46               # title strip
+BTN_H = 30
+BTN_W = 44
 RADIUS = 6
 SCROLL_W = 6
-COLUMNS = (('index', '#', 56), ('time', 'TIME', 118), ('event', 'EVENT', None),
-           ('value', 'VALUE', 132))
-H_HEAD_W = 76           # horizontal flow: the column of titles
-H_COL_W = 176           # horizontal flow: one step
+COLUMNS = (('index', '#', 52), ('time', 'TIME', 112), ('event', 'EVENT', None),
+           ('value', 'VALUE', 236))
+H_HEAD_W = 80           # horizontal flow: the column of titles
+H_COL_W = 196           # horizontal flow: one step
 CURRENT_AT = 1 / 3      # where the current step is kept when the steps scroll
 GOLDEN = 0.618033988749895
+SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0)
 
 BG = (0.02, 0.045, 0.06)
 CELL = (0.035, 0.075, 0.095)
@@ -49,6 +58,7 @@ BAD = (0.95, 0.28, 0.28)
 TEXT_COLORS = {'bright': (0.9, 0.97, 1.0), 'dim': (0.36, 0.45, 0.5),
                'dark': (0.03, 0.05, 0.06), 'accent': (1.0, 0.84, 0.12)}
 ACCENT = TEXT_COLORS['accent']
+DARK = TEXT_COLORS['dark']
 
 
 def hue_of(index):
@@ -69,7 +79,23 @@ def clock(t):
     return f'{m}:{rest // 1000:02d}.{rest % 1000:03d}'
 
 
+def speed_text(v):
+    return f'{v:.2f}x'
+
+
+def step_speed(v, d):
+    """The next speed in SPEEDS up (d > 0) or down from v."""
+    if d > 0:
+        return next((s for s in SPEEDS if s > v + 1e-6), SPEEDS[-1])
+    return next((s for s in reversed(SPEEDS) if s < v - 1e-6), SPEEDS[0])
+
+
+def text_w(text):
+    return len(text) * CHAR_W
+
+
 def fit(text, px):
+    """Cut to what fits in px, marked with ~ -- nothing spills into the next cell."""
     n = max(0, int(px // CHAR_W))
     if len(text) <= n:
         return text
@@ -100,16 +126,33 @@ def steps(core, rows):
 
 # --- layout ----------------------------------------------------------------------------
 
+BUTTONS = ('play', 'stop', 'restart', 'slower', 'speed', 'faster')
+
+
 class Layout:
     """Where everything goes. `cells[i]` is {column: (x0, y0, x1, y1)} for
-    the i-th visible step, steps[first + i]."""
+    the i-th visible step, steps[first + i]; `buttons` {name: rect}."""
 
-    def __init__(self, n, current, flow, w, h):
+    def __init__(self, n, current, flow, w, h, title=''):
         self.w, self.h, self.flow = w, h, flow
         self.frame = (PAD, PAD, w - PAD, h - PAD)
         left, right = PAD + INSET, w - PAD - INSET
-        top, bottom = PAD + HEAD, h - PAD - INSET
-        self.title_y = PAD + HEAD / 2
+        top, bottom = PAD + HEAD + 4, h - PAD - INSET
+        self.title_y = PAD + HEAD / 2 + 2
+        self.title_x = left + 4
+        self.clock_right = right
+
+        # header: title, then the buttons
+        by0, by1 = self.title_y - BTN_H / 2, self.title_y + BTN_H / 2
+        x = self.title_x + text_w(title) + 24
+        self.buttons = {}
+        for name, wd in (('play', BTN_W + 12), ('stop', BTN_W), ('restart', BTN_W),
+                         ('slower', BTN_H), ('speed', 78), ('faster', BTN_H)):
+            if name == 'slower':
+                x += 14
+            self.buttons[name] = (x, by0, x + wd, by1)
+            x += wd + (2 if name in ('slower', 'speed') else 8)
+
         self.titles = []                                # (column, x0, y0, x1, y1)
         self.cells = []
         if flow == 'horizontal':
@@ -153,7 +196,19 @@ class Layout:
         return min(max(current - int(self.visible * CURRENT_AT), 0), n - self.visible)
 
     def key(self):
-        return (self.w, self.h, self.flow, self.first, self.visible, self.n)
+        return (self.w, self.h, self.flow, self.first, self.visible, self.n,
+                tuple(self.buttons.values()))
+
+    def hit(self, x, y):
+        """('button', name) or ('step', k) under (x, y from the top), or None."""
+        for name, (x0, y0, x1, y1) in self.buttons.items():
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return 'button', name
+        for i, cells in enumerate(self.cells):
+            for x0, y0, x1, y1 in cells.values():
+                if x0 <= x <= x1 and y0 <= y <= y1:
+                    return 'step', self.first + i
+        return None
 
 
 # --- drawing ---------------------------------------------------------------------------
@@ -182,20 +237,19 @@ def rrect(img, x0, y0, x1, y1, r, fill=None, border=None, bw=1.5, alpha=1.0):
         reg += (np.asarray(border, np.float32) - reg) * cov[..., None]
 
 
-def triangle(img, x, cy, size, color):
-    """A right-pointing play glyph, its left edge at x."""
+def box(img, x0, y0, x1, y1, color):
+    h, w = img.shape[:2]
+    img[max(0, int(y0)):min(h, int(round(y1))), max(0, int(x0)):min(w, int(round(x1))), :3] = color
+
+
+def triangle(img, x, cy, size, color, left=False):
+    """A play glyph (pointing right, or left), its left edge at x."""
     h, w = img.shape[:2]
     for k in range(int(size)):
-        half = (size - k) / 2.0
+        half = ((k + 1) if left else (size - k)) / 2.0
         xx = int(x + k)
         if 0 <= xx < w:
             img[max(0, int(cy - half)):min(h, int(cy + half) + 1), xx, :3] = color
-
-
-def square(img, x, cy, size, color):
-    h, w = img.shape[:2]
-    img[max(0, int(cy - size / 2)):min(h, int(cy + size / 2)),
-        max(0, int(x)):min(w, int(x + size)), :3] = color
 
 
 def ease_icon(img, f, x0, y0, x1, y1, color):
@@ -222,6 +276,42 @@ def ease_icon(img, f, x0, y0, x1, y1, color):
 EASE_W = 22
 
 
+def paint_buttons(img, lay, playing):
+    b = lay.buttons
+    # play / pause: filled when playing
+    x0, y0, x1, y1 = b['play']
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    if playing:
+        rrect(img, x0, y0, x1, y1, 9, border=ACCENT, bw=5, alpha=0.25)
+        rrect(img, x0, y0, x1, y1, 9, fill=ACCENT, border=ACCENT)
+        box(img, cx - 7, cy - 8, cx - 2, cy + 8, DARK)
+        box(img, cx + 2, cy - 8, cx + 7, cy + 8, DARK)
+    else:
+        rrect(img, x0, y0, x1, y1, 9, fill=CELL, border=ACCENT, bw=2)
+        triangle(img, cx - 6, cy, 14, ACCENT)
+    # stop
+    x0, y0, x1, y1 = b['stop']
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    rrect(img, x0, y0, x1, y1, 9, fill=CELL, border=FRAME, bw=2)
+    box(img, cx - 6, cy - 6, cx + 6, cy + 6, FRAME)
+    # restart: |<
+    x0, y0, x1, y1 = b['restart']
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    rrect(img, x0, y0, x1, y1, 9, fill=CELL, border=FRAME, bw=2)
+    box(img, cx - 8, cy - 7, cx - 5, cy + 7, FRAME)
+    triangle(img, cx - 5, cy, 13, FRAME, left=True)
+    # speed - / x / +
+    for name in ('slower', 'faster'):
+        x0, y0, x1, y1 = b[name]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        rrect(img, x0, y0, x1, y1, 9, fill=CELL, border=FRAME, bw=1.5, alpha=0.8)
+        box(img, cx - 6, cy - 1, cx + 6, cy + 1, FRAME)
+        if name == 'faster':
+            box(img, cx - 1, cy - 6, cx + 1, cy + 6, FRAME)
+    x0, y0, x1, y1 = b['speed']
+    rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=FRAME, bw=1, alpha=0.5)
+
+
 def paint(lay, items, current, playing):
     """The image for a layout: float32 RGBA, rows top-down."""
     img = np.empty((lay.h, lay.w, 4), np.float32)
@@ -229,11 +319,7 @@ def paint(lay, items, current, playing):
     img[..., 3] = 1.0
     rrect(img, *lay.frame, 14, border=FRAME, bw=2.0, alpha=0.9)
     rrect(img, *lay.frame, 14, border=FRAME, bw=6.0, alpha=0.12)        # glow
-    gx = lay.frame[2] - INSET - 210
-    if playing:
-        triangle(img, gx, lay.title_y, 14, ACCENT)
-    else:
-        square(img, gx, lay.title_y, 12, FRAME)
+    paint_buttons(img, lay, playing)
 
     for i, cells in enumerate(lay.cells):
         k = lay.first + i
@@ -246,7 +332,7 @@ def paint(lay, items, current, playing):
                 rrect(img, *rect, RADIUS + 3, border=col, bw=5.0, alpha=0.25)   # glow
                 rrect(img, *rect, RADIUS, fill=col, border=col)
             x0, y0, x1, y1 = cells['index']
-            triangle(img, x0 + 9, (y0 + y1) / 2, 11, TEXT_COLORS['dark'])
+            triangle(img, x0 + 8, (y0 + y1) / 2, 11, DARK)
         else:
             edge = (BAD if not s.ok else col)
             a = 0.35 if passed else 1.0
@@ -255,9 +341,8 @@ def paint(lay, items, current, playing):
                       alpha=a * (0.35 if name == 'value' else 1.0))
         if s.ease is not None:
             x0, y0, x1, y1 = cells['event']
-            ease_icon(img, s.ease, x1 - EASE_W - 6, y0 + 7, x1 - 6, y1 - 7,
-                      TEXT_COLORS['dark'] if is_cur
-                      else tuple(c * (0.45 if passed else 1.0) for c in col))
+            ease_icon(img, s.ease, x1 - EASE_W - 6, y0 + 8, x1 - 6, y1 - 8,
+                      DARK if is_cur else tuple(c * (0.45 if passed else 1.0) for c in col))
 
     if lay.n > lay.visible:                                      # scrollbar
         x0, y0, x1, y1 = lay.track
@@ -275,17 +360,32 @@ def paint(lay, items, current, playing):
     return img
 
 
-def labels(lay, items, current, t, value, title, duration):
-    """{colour: [(x, y from top, text)]} -- one list per Text TOP."""
+def labels(lay, items, current, t, value, title, duration, speed):
+    """{colour: [(x, baseline y from the top, text)]} -- one list per Text TOP."""
     out = {k: [] for k in TEXT_COLORS}
-    out['accent'].append((lay.frame[0] + INSET + 4, lay.title_y, title))
-    out['accent'].append((lay.frame[2] - INSET - 186, lay.title_y,
-                          f'{clock(t)} / {clock(duration)}'))
+
+    def put(cls, x, cy, text):
+        if text:
+            out[cls].append((x, cy + BASELINE, text))
+
+    def centred(cls, x0, x1, cy, text):
+        put(cls, (x0 + x1) / 2 - text_w(text) / 2, cy, text)
+
+    put('accent', lay.title_x, lay.title_y, title)
+    x0, _, x1, _ = lay.buttons['speed']
+    centred('accent', x0, x1, lay.title_y, speed_text(speed))
+    after = x1 + 16
+    text = f'{clock(t)} / {clock(duration)}'
+    if lay.clock_right - text_w(text) < after:                  # no room: the time alone
+        text = clock(t)
+    put('accent', max(after, lay.clock_right - text_w(text)), lay.title_y, text)
+
     names = {name: label for name, label, _ in COLUMNS}
     for name, x0, y0, x1, y1 in lay.titles:
-        text = names[name]
-        x = (x0 + x1) / 2 - len(text) * CHAR_W / 2 if lay.flow != 'horizontal' else x0 + 6
-        out['accent'].append((x, (y0 + y1) / 2, text))
+        if lay.flow == 'horizontal':
+            put('accent', x0 + 6, (y0 + y1) / 2, names[name])
+        else:
+            centred('accent', x0, x1, (y0 + y1) / 2, names[name])
     for i, cells in enumerate(lay.cells):
         k = lay.first + i
         s = items[k]
@@ -297,45 +397,51 @@ def labels(lay, items, current, t, value, title, duration):
                  'event': s.event,
                  'value': value if is_cur else ''}
         for name, (x0, y0, x1, y1) in cells.items():
-            room = x1 - x0 - 12 - (EASE_W + 8 if name == 'event' and s.ease else 0) \
-                - (14 if name == 'index' and is_cur else 0)
-            text = fit(texts[name], room)
-            if not text:
-                continue
+            cy = (y0 + y1) / 2
             if name == 'event':
-                x = x0 + 10
+                room = x1 - x0 - 16 - (EASE_W + 8 if s.ease else 0)
+                put(cls, x0 + 10, cy, fit(texts[name], room))
+            elif name == 'index' and is_cur:                    # right of the ▶
+                text = fit(texts[name], x1 - x0 - 26)
+                centred(cls, x0 + 20, x1, cy, text)
             else:
-                x = (x0 + x1) / 2 - len(text) * CHAR_W / 2 + (5 if name == 'index' and is_cur
-                                                              else 0)
-            out[cls].append((x, (y0 + y1) / 2, text))
+                centred(cls, x0, x1, cy, fit(texts[name], x1 - x0 - 10))
     return out
 
 
 # --- what the machine holds ----------------------------------------------------------------
 
 class Tracker:
-    """Keeps the last picture and labels; update() says what changed."""
+    """Keeps the last picture, labels and layout; update() says what changed."""
 
     def __init__(self):
         self.items, self.rows = [], None
         self.scene = None
         self.image = None
         self.text = {}
+        self.layout = None
 
     def update(self, core, rows, current_row, t, value, flow, w, h, title, duration,
-               playing):
+               playing, speed=1.0):
         """-> (image changed, {colour: labels} of the colours whose labels changed)."""
         if rows is not self.rows:
             self.rows, self.items = rows, steps(core, rows)
         current = next((k for k, s in enumerate(self.items) if s.row is current_row), None) \
             if current_row is not None else None
-        lay = Layout(len(self.items), current, flow, int(w), int(h))
+        lay = self.layout = Layout(len(self.items), current, flow, int(w), int(h), title)
         scene = (lay.key(), id(self.items), current, bool(playing))
         drawn = scene != self.scene
         if drawn:
             self.scene = scene
             self.image = paint(lay, self.items, current, playing)
-        text = labels(lay, self.items, current, t, value, title, duration)
+        text = labels(lay, self.items, current, t, value, title, duration, speed)
         changed = {k: v for k, v in text.items() if self.text.get(k) != v}
         self.text = text
         return drawn, changed
+
+    def hit(self, x, y):
+        """('button', name) or ('step', Step) under (x, y from the top)."""
+        h = self.layout.hit(x, y) if self.layout is not None else None
+        if h is not None and h[0] == 'step':
+            return 'step', self.items[h[1]]
+        return h

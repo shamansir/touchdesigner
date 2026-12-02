@@ -33,6 +33,7 @@ LABEL_H = 16
 LABEL_ROWS = 3
 CHAR_W = 7              # a label character, roughly, at the Text TOP's font size
 FONT_SIZE = 11
+BASELINE = 4            # a Text TOP label's y is its baseline: this far below the middle
 GRAB = 6                # how near an anchor a click takes it
 DRAG_PX = 3             # a press moving less than this is a click
 CHIP_MAX = 160
@@ -148,6 +149,15 @@ def diagnose(comp):
         if name == 'view':
             info.append(f'inputs {[i.name for i in o.inputs]}')
         print(f'  {name}:', ' | '.join(str(i) for i in info))
+
+
+def select_cue(comp, index):
+    """Select the anchor of cue `index` and scroll to it -- for the Trigger
+    Machine's Shift+click."""
+    e = get(comp)
+    a = next((a for a in e.anchors if a.index == index), None)
+    if a is not None:
+        e.select(a.row, scroll='center')
 
 
 def on_key(comp, args):
@@ -1217,9 +1227,13 @@ class Editor:
         a = self.anchor(self.selected) if self.selected is not None else None
         if a is None:
             self._set_par('Selected', 'none')
+            self._set_par('Aseconds', '')
             for name in ANCHOR_PARS:
                 self._set_par(name, '')
             return
+        self._set_par('Aseconds', 'bad time' if a.seconds is None else
+                      f'{a.seconds:.3f} s' + (f'  ({a.text} of {self.duration:g} s)'
+                                              if a.relative else ''))
         state = '' if a.status == 'ok' else f' ({a.status})'
         self._set_par('Selected', f'{a.index}: {a.event or "(no event)"}{state}')
         for name, field in (('Atime', a.text), ('Aevent', a.event), ('Aease', a.ease),
@@ -1390,7 +1404,7 @@ class Editor:
     def write_labels(self, labels):
         """The Text TOP's Specification DAT: x, y (from the bottom), text."""
         h = self.size[1]
-        rows = [('x', 'y', 'text')] + [(f'{x:.0f}', f'{h - y:.0f}', t)
+        rows = [('x', 'y', 'text')] + [(f'{x:.0f}', f'{h - y - BASELINE:.0f}', t)
                                        for x, y, t in labels if t]
         if rows == self.labels:
             return

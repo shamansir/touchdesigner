@@ -64,7 +64,7 @@ class TestTracker(unittest.TestCase):
         self.assertIn('2', dark)
         self.assertIn('switch/index/b', dark)
         self.assertTrue(any(t.startswith('0:02.') and t != '0:02.000' for t in dark))
-        self.assertIn('1', dark)                          # the value: a Switch index is a number
+        self.assertIn('1 <b>', dark)                      # the value: index <input name>
         self.assertIn('0', texts(comp, 'dim'))            # passed steps are dim
         self.assertIn('4', texts(comp, 'bright'))         # ahead: bright
         self.assertIn('0:04.000', texts(comp, 'bright'))
@@ -86,6 +86,70 @@ class TestTracker(unittest.TestCase):
                                                   menu=('vertical', 'horizontal'))
         m.tick(0.0)
         self.assertEqual(m.tracker.scene[0][2], 'horizontal')
+
+
+    def test_display_long(self):
+        comp, world, m = scene(CUES)
+        m.tick(0.0)
+        sw = next(r for r in m.rows if r.cue.event == 'switch/index/b').target
+        self.assertEqual(core.display_long(sw, 1.0), '1 <b>')
+        self.assertEqual(core.display_long(sw, 0.25), 'a <0.25> b')
+        menu = core.Target(world['comp'], world['comp'].par.operand, core.MENU, 1)
+        self.assertEqual(core.display_long(menu, 1), '1 <add>')
+
+    def test_text_fits_its_cell(self):
+        lay = tv.Layout(5, 0, 'horizontal', 960, 540)
+        items = [type('S', (), {'index': i, 'time': i, 'event': 'x' * 80, 'ok': True,
+                                'ease': None})() for i in range(5)]
+        for cls, items_ in tv.labels(lay, items, 0, 0.0, 'v', 'T', 10, 1.0).items():
+            for x, y, text in items_:
+                cells = [c for cs in lay.cells for c in cs.values()
+                         if c[0] <= x + 1 and c[1] <= y - tv.BASELINE <= c[3]]
+                if cells:
+                    self.assertLessEqual(x + tv.text_w(text), cells[-1][2] + 1, text)
+
+
+class TestClicks(unittest.TestCase):
+
+    def setUp(self):
+        self.comp, self.m = machine()
+        self.m.tick(0.0)
+        self.lay = self.m.tracker.layout
+
+    def centre(self, rect):
+        return (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+
+    def test_click_step_jumps_and_plays(self):
+        x, y = self.centre(self.lay.cells[2]['event'])      # the step at 2 s
+        self.m.click(x, y)
+        self.assertTrue(self.comp.par.Play.val)
+        Run(self.m).frames(1)
+        self.assertGreaterEqual(self.m.t, 2.0)
+        self.assertEqual(self.m.comp.op('status').par.const0value.val, 2)
+
+    def test_buttons(self):
+        m, b = self.m, self.lay.buttons
+        m.click(*self.centre(b['play']))
+        self.assertTrue(self.comp.par.Play.val)
+        m.click(*self.centre(b['faster']))
+        self.assertEqual(self.comp.par.Speed.val, 1.25)
+        m.click(*self.centre(b['slower']))
+        m.click(*self.centre(b['slower']))
+        self.assertEqual(self.comp.par.Speed.val, 0.75)
+        m.click(*self.centre(b['speed']))
+        self.assertEqual(self.comp.par.Speed.val, 1.0)
+        m.t = 3.0
+        m.click(*self.centre(b['stop']))
+        self.assertFalse(self.comp.par.Play.val)
+        self.assertEqual(m.t, 0.0)
+
+    def test_shift_tracked(self):
+        self.m.on_key(('shift', '', False, False, False, False, False, False,
+                       True, True, False, True, 0))
+        self.assertTrue(self.m.shift)
+        self.m.on_key(('shift', '', False, False, False, False, False, False,
+                       False, False, False, False, 0))
+        self.assertFalse(self.m.shift)
 
 
 if __name__ == '__main__':
