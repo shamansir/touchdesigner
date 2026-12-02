@@ -165,7 +165,7 @@ media's own Play is driven, not read. When Media changes, the media left
 behind is stopped. **Stop**: Play off, back to 0.
 
 **Audio from Anchor Editor** (pulse): the Anchor Editor whose Machine is this one
-gives its audio file to the `audio` Audio File In inside (heard through
+gives its Audio File In, which becomes Media as it is (no copy); or its audio file to the `audio` Audio File In inside (heard through
 `audio_out`; bypassed until then); Media becomes the path to it from the parent (`trigger_machine/audio` — a COMP's own parameters resolve from its parent), Clock Media,
 Duration the audio length — a value of its own, so it can be changed after.
 
@@ -178,7 +178,7 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 | inputs | 0 cue table DAT · 1 mapping DAT · 2 clock CHOP |
 | outputs | 0 status CHOP · 1 `resolved` DAT (every row: time in seconds, id, address, status, note, ease) · 2 `current` DAT |
 | Trigger page | Clock, Media (a path is read from the COMP's parent), Audio from Anchor Editor, Jump threshold, Callbacks, Reload, Capture Baseline |
-| Play Controls page | Start, Stop, Next, Play, Speed, Loop, Duration (0 = auto). Older builds: these are made again here, values and expressions kept |
+| Play Controls page | Start, Stop, Next, Play, Speed, Loop, Duration (0 = auto), **Position** (0–1: written every frame while it is a plain value; set by hand, expression or export, it seeks). Older builds: these are made again here, values and expressions kept |
 | Mapping page | `Map` sequence of id / address (8 fixed pairs where sequences can't be made) |
 | Tracker page | Flow (vertical / horizontal); **Show Values**: Only Current · Past, Current · Current, Future · All — a past step shows what it held when the next later step took over (dimmed), a future one what it will set (`from → to` when it eases); **Expand Event IDs**: Don't · When Current · Past, Current · Current, Future · Always — an `#id` shown as its address; width, height, Font (monospaced) |
 | viewer | the `ui` panel showing the **tracker view** (`tracker_view.py`): one step per timed row in time order — index, time, event, and a value cell. Current step: filled with the anchor colour (the editor's hue), its time counting up, its value now — a Switch `2 <drums>`, between inputs `intro <1.33> drums`, a menu `3 <add>`; passed steps dimmed; ahead: dark with the anchor colour as border; not ok: red border; an ease: a plot of its curve. Scrolls to keep the current step a third in. Cells are a numpy image redrawn when the step, rows or size change; text is one Text TOP per colour (text placed by its baseline; Menlo 14 ≈ 10.6 px a character, text cut with `~` to its cell) |
@@ -188,8 +188,8 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 | inside | `core` (cues_core.py), `machine` (trigger_machine.py), `callbacks` (yours, never overwritten), `frame` Execute DAT, `par_exec`, `media_info`, `status`, `resolved`, `current` |
 
 The table is reloaded whenever the cue or mapping text, the Mapping page or the
-duration changes. The status CHOP also has `fired` (rows crossed this frame)
-and `playing`.
+duration changes. The status CHOP also has `fired` (rows crossed this frame),
+`playing` and `position` (0–1).
 
 ## Anchor Editor
 
@@ -206,6 +206,15 @@ with the anchors**, **chips** (one button per anchor, in time order). Built by
 - **Cues**: the Table DAT it edits; empty: whatever feeds the Machine's input 0.
   Must be a Table DAT without inputs. **File** + Load / Save (or Autosave) for a
   `.tsv`; a table with Sync to File needs neither.
+- **Audio File** or **Audio File In** (a CHOP) — whichever was set last; setting
+  one clears the other. The operator's file is used for the waveform.
+- **Play Controls** page, as on the Trigger Machine (Start, Stop, Next, Play,
+  Speed, Loop, Duration, Position). With a Machine: Play / Speed / Loop are
+  shared — a change on either side is copied to the other (at first the
+  Machine's are taken) — and Start / Stop / Next / seeking go to it. Without:
+  the Audio File In is played (cued, play, speed; position from the
+  `media_info` Info CHOP); without that either, a silent clock runs over the
+  waveform. Next goes to the next anchor. Duration is this view's.
 - **Audio**: for the waveform; empty: the Machine's Media operator's file,
   else TD's sample music (`Samples/Audio/JeremyCaulfield…mp3`, 70 s — also
   the clock of `build_demo`).

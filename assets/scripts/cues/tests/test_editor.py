@@ -114,7 +114,10 @@ class EditorComp(Op):
                 Par('File', 'File', ''), Par('Autosave', 'Toggle', False),
                 Par('Ffmpeg', 'File', ''), Par('Logkeys', 'Toggle', False),
                 Par('Selected', 'Str', ''), Par('Atime', 'Str', ''), Par('Aevent', 'Str', ''),
-                Par('Aease', 'Str', ''), Par('Aduration', 'Str', '')]
+                Par('Aease', 'Str', ''), Par('Aduration', 'Str', ''),
+                Par('Audioop', 'CHOP', None), Par('Play', 'Toggle', False),
+                Par('Speed', 'Float', 1.0), Par('Loop', 'Toggle', False),
+                Par('Position', 'Float', 0.0)]
         super().__init__('/project1/anchor_editor', 'container', pars)
         self.panel = Panel()
         self.kids = {'labels': ETable('/e/labels'), 'canvas': Script()}
@@ -131,11 +134,13 @@ ROWS = [('time', 'event', 'ease', 'duration'),
         ('oops', '#bad', '', '')]
 
 
-def make(rows=ROWS, duration=10.0, t=0.0, playing=False):
+def make(rows=ROWS, duration=10.0, t=0.0, playing=False, machine=True):
     status = Status(time=t, duration=duration, playing=1.0 if playing else 0.0)
-    machine = Machine(status)
+    machine = Machine(status) if machine else None
     table = ETable('/project1/cues', rows)
     comp = EditorComp(table, machine)
+    if machine is None:
+        comp.par.Duration.val = duration
     ed = ae.Editor(comp, core)
     ed.tick(0.0)
     return ed, comp, table, machine
@@ -412,6 +417,93 @@ class TestEditor(unittest.TestCase):
         table.data[1][1] = '#changed'
         ed.load_file()
         self.assertEqual(table.data[1][1], '#intro')
+
+
+
+class AudioIn(Op):
+    family = 'CHOP'
+
+    def __init__(self):
+        super().__init__('/project1/song', 'audiofilein',
+                         [Par('file', 'File', '/music/song.wav'), Par('play', 'Toggle', False),
+                          Par('speed', 'Float', 1.0), Par('cuepoint', 'Float', 0.0),
+                          Par('cuepulse', 'Pulse'),
+                          Par('cuepointunit', 'Menu', 'samples', menu=('samples', 'seconds')),
+                          Par('playmode', 'Menu', 'sequential', menu=('locked', 'sequential'))])
+
+
+class Info:
+    def __init__(self, **chans):
+        self.chans = chans
+
+    def __getitem__(self, name):
+        return Chan(self.chans[name]) if name in self.chans else None
+
+
+class TestPlayback(unittest.TestCase):
+
+    def frames(self, ed, n, start=1.0, dt=0.1):
+        for i in range(n):
+            ed.tick(start + i * dt)
+
+    def test_silent_clock(self):
+        ed, comp, _, _ = make(machine=False)
+        self.assertEqual(ed.source(), 'internal')
+        ed.start()
+        self.frames(ed, 10, start=0.1)                     # 10 frames of 0.1 s
+        self.assertAlmostEqual(ed.playhead, 1.0)
+        self.assertAlmostEqual(comp.par.Position.val, 0.1)
+        ed.next()                                          # the next anchor: 2.5
+        ed.tick(1.0)
+        self.assertAlmostEqual(ed.t, 2.5)
+        ed.stop()
+        self.assertFalse(comp.par.Play.val)
+        self.assertEqual(ed.t, 0.0)
+
+    def test_position_in_seeks(self):
+        ed, comp, _, _ = make(machine=False)
+        ed.tick(1.0)
+        comp.par.Position.val = 0.5
+        ed.tick(1.1)
+        self.assertAlmostEqual(ed.playhead, 5.0)
+
+    def test_audio_op_plays(self):
+        ed, comp, _, _ = make(machine=False)
+        song = AudioIn()
+        comp.par.Audioop.val = song
+        comp.kids['media_info'] = Info(sample=44100.0, sample_rate=44100.0)
+        self.assertEqual(ed.source(), 'media')
+        self.assertEqual(ed.audio_path(), '/music/song.wav')
+        ed.start()
+        ed.tick(1.0)
+        self.assertTrue(song.par.play.val)
+        self.assertEqual(song.par.cuepulse.pulses, 1)
+        self.assertEqual(song.par.cuepointunit.val, 'seconds')
+        self.assertAlmostEqual(ed.playhead, 1.0)
+
+    def test_file_or_operator(self):
+        ed, comp, _, _ = make(machine=False)
+        comp.par.Audio.val = '/music/a.wav'
+        comp.par.Audioop.val = AudioIn()
+        ed.on_par(comp.par.Audioop)
+        self.assertEqual(comp.par.Audio.val, '')
+        comp.par.Audio.val = '/music/b.wav'
+        ed.on_par(comp.par.Audio)
+        self.assertEqual(comp.par.Audioop.val, '')
+
+    def test_controls_shared_with_machine(self):
+        ed, comp, _, machine = make()
+        for p in (Par('Play', 'Toggle', True), Par('Speed', 'Float', 2.0),
+                  Par('Loop', 'Toggle', False)):
+            machine.par._p[p.name] = p
+        ed.tick(1.0)                                       # first: the machine's
+        self.assertEqual((comp.par.Play.val, comp.par.Speed.val), (True, 2.0))
+        comp.par.Speed.val = 0.5                           # the editor's change goes over
+        ed.tick(1.1)
+        self.assertEqual(machine.par.Speed.val, 0.5)
+        machine.par.Play.val = False                       # the machine's comes back
+        ed.tick(1.2)
+        self.assertFalse(comp.par.Play.val)
 
 
 if __name__ == '__main__':

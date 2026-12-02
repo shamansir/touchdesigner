@@ -70,6 +70,17 @@ TIME, EVENT, EASE, DURATION = 'time', 'event', 'ease', 'duration'
 ANCHOR_PARS = {'Atime': TIME, 'Aevent': EVENT, 'Aease': EASE, 'Aduration': DURATION}
 
 _editors = {}
+_UNSET = object()
+
+
+def _constant_mode(p):
+    """True when the parameter holds a plain value (not an expression, export
+    or bind) -- only then is it written."""
+    try:
+        constant = ParMode.CONSTANT                     # noqa: F821 -- TD global
+    except NameError:
+        return True
+    return getattr(p, 'mode', constant) == constant
 
 
 def get(comp, core=None):
@@ -519,6 +530,11 @@ class Editor:
         self.warned = set()
         self.ticks = 0
         self.last_error = ''
+        self.t = 0.0                # the own clock, without a Machine or an audio operator
+        self.last_now = None
+        self.controls = {}          # Play / Speed / Loop as last agreed with the Machine
+        self.pos_seen = None        # Position as last written or read
+        self.last_audio_op = None
 
     # -- small things ----------------------------------------------------------
 
@@ -666,8 +682,20 @@ class Editor:
 
     # -- audio ---------------------------------------------------------------------
 
+    def audio_op(self):
+        """The Audio File In CHOP (or Movie File In TOP) of the Audio OP parameter."""
+        o = self._par('Audioop')
+        return o or None
+
     def audio_path(self):
         p = str(self._par('Audio', '') or '').strip()
+        a = self.audio_op()
+        if a is not None:
+            try:
+                f = a.par['file']
+                p = str(f.eval()).strip() if f is not None else ''
+            except Exception:
+                p = ''
         if not p:
             m = self.machine()
             try:
@@ -776,10 +804,12 @@ class Editor:
         self.size = (max(w, 32), max(h, RULER + CHIPS + 20))
         self.view.width = self.size[0]
 
-        t, d, playing = self.machine_state()
+        self.position_in()
+        t, d, playing = self.transport(now)
         self.load_audio()
         self.duration = self.pick_duration(d)
         self.playhead, self.playing = t, playing
+        self.position_out()
         self.load()
         self.read_statuses()
         for a in self.anchors:
@@ -1000,9 +1030,7 @@ class Editor:
         elif n == '-':
             self.zoom_key(ZOOM_STEP)
         elif n == 'space':
-            mod = self.machine_module()
-            if mod is not None and hasattr(mod, 'toggle_play'):
-                mod.toggle_play(self.machine())
+            self.toggle_play()
         elif n in ('t', 'enter'):
             if self.playhead is not None:
                 self.add(self.playhead)
@@ -1144,12 +1172,201 @@ class Editor:
         self.view.fit(self.end())
         self.pause_follow()
 
-    def seek(self, t):
+    # -- playback: through the Machine, else the audio operator, else silent ---
+
+    def source(self):
+        if self.machine() is not None:
+            return 'machine'
+        return 'media' if self.audio_op() is not None else 'internal'
+
+    def machine_obj(self):
+        """The Machine object of a Trigger Machine COMP (None for a plain CHOP)."""
         mod = self.machine_module()
-        if mod is None or not hasattr(mod, 'seek'):
-            self.warn('seek', 'seeking needs a Trigger Machine as Machine')
+        try:
+            return mod.get(self.machine()) if mod is not None else None
+        except Exception:
+            return None
+
+    def transport(self, now):
+        """(time, duration or None, playing) -- and the own clock advanced."""
+        dt = 0.0 if self.last_now is None else min(max(now - self.last_now, 0.0), 0.5)
+        self.last_now = now
+        src = self.source()
+        if src == 'machine':
+            self.sync_controls()
+            return self.machine_state()
+        playing = bool(self._par('Play', False))
+        if src == 'media':
+            self.sync_media()
+            t = self.media_time()
+            return t, None, playing
+        if playing:
+            self.t += dt * float(self._par('Speed', 1.0) or 0.0)
+            d = self.duration
+            if self.t >= d:
+                if self._par('Loop', False) and d > 0:
+                    self.t %= d
+                else:
+                    self.t = d
+                    self.set_play(False)
+                    playing = False
+            self.t = max(0.0, self.t)
+        return self.t, None, playing
+
+    def sync_controls(self):
+        """Play / Speed / Loop shared with the Machine: a change on either side
+        is copied to the other; at first the Machine's are taken."""
+        m = self.machine()
+        for name in ('Play', 'Speed', 'Loop'):
+            mine, theirs = self.comp.par[name], m.par[name] if m is not None else None
+            if mine is None or theirs is None:
+                continue
+            a, b = mine.eval(), theirs.eval()
+            last = self.controls.get(name, _UNSET)
+            if last is _UNSET or (a == last and b != last):
+                if a != b:
+                    mine.val = b
+                self.controls[name] = b
+            elif a != last:
+                theirs.val = a
+                self.controls[name] = a
+
+    def set_play(self, on):
+        p = self.comp.par['Play']
+        if p is not None and bool(p.eval()) != bool(on):
+            p.val = bool(on)
+
+    def toggle_play(self):
+        self.set_play(not self._par('Play', False))
+
+    # the audio operator, without a Machine: played like the Machine plays Media
+
+    def sync_media(self):
+        a = self.audio_op()
+        old = self.last_audio_op
+        if old is not None and old is not a:
+            try:
+                if old.par['play'] is not None:
+                    old.par.play = False
+            except Exception:
+                pass
+        self.last_audio_op = a
+        if a is None:
             return
-        mod.seek(self.machine(), min(max(0.0, t), self.duration))
+        for name, want in (('play', bool(self._par('Play', False))),
+                           ('speed', float(self._par('Speed', 1.0) or 0.0))):
+            p = a.par[name]
+            if p is not None:
+                try:
+                    if p.eval() != want:
+                        p.val = want
+                except Exception:
+                    pass
+
+    def media_time(self):
+        """Seconds into the audio operator, from the `media_info` Info CHOP."""
+        a, info = self.audio_op(), self.comp.op('media_info')
+        if a is None or info is None:
+            return None
+
+        def val(name):
+            c = info[name]
+            return float(c.eval()) if c is not None else None
+        rate = val('sample_rate')
+        pos = val('index') if getattr(a, 'family', '') == 'TOP' else val('sample')
+        if not rate or pos is None:
+            self.warn('media-info', f'cannot read the position of {a.path}')
+            return None
+        return pos / rate
+
+    def cue_media(self, t):
+        a = self.audio_op()
+        if a is None or a.par['cuepoint'] is None or a.par['cuepulse'] is None:
+            self.warn('cue', 'the audio operator has no Cue Point -- use an Audio File In CHOP')
+            return
+        unit = a.par['cuepointunit']
+        if unit is not None:
+            for i, n in enumerate(unit.menuNames):
+                if 'sec' in n.lower():
+                    unit.menuIndex = i
+                    break
+        pm = a.par['playmode']
+        if pm is not None and 'seq' not in str(pm.eval()).lower():
+            self.warn('playmode', f'{a.path} Play Mode is not Sequential -- TD only cues in '
+                      'Sequential')
+        a.par.cuepoint = t
+        a.par.cuepulse.pulse()
+
+    def seek(self, t):
+        t = min(max(0.0, t), self.duration)
+        src = self.source()
+        if src == 'machine':
+            mod = self.machine_module()
+            if mod is None or not hasattr(mod, 'seek'):
+                self.warn('seek', 'seeking needs a Trigger Machine as Machine')
+                return
+            mod.seek(self.machine(), t)
+        elif src == 'media':
+            self.cue_media(t)
+        else:
+            self.t = t
+
+    def start(self):
+        m = self.machine_obj()
+        if self.source() == 'machine':
+            if m is not None:
+                m.start()
+            return
+        self.seek(0.0)
+        self.set_play(True)
+
+    def stop(self):
+        m = self.machine_obj()
+        if self.source() == 'machine':
+            if m is not None:
+                m.stop()
+            return
+        self.set_play(False)
+        self.seek(0.0)
+
+    def next(self):
+        m = self.machine_obj()
+        if self.source() == 'machine':
+            if m is not None:
+                m.next()
+            return
+        ph = self.playhead or 0.0
+        later = [a.seconds for a in self.timed() if a.seconds > ph + 1e-6]
+        if later:
+            self.seek(min(later))
+
+    # -- Position: 0..1 of the duration, out and in --
+
+    def _position_par(self):
+        p = self.comp.par['Position']
+        return p if p is not None and self.duration > 0 else None
+
+    def position_in(self):
+        """Position changed from outside (by hand, an expression, an export): seek."""
+        p = self._position_par()
+        if p is None:
+            return
+        v = float(p.eval())
+        if self.pos_seen is not None and abs(v - self.pos_seen) > 1e-6:
+            self.seek(v * self.duration)
+            if self.source() == 'internal':
+                self.t = v * self.duration
+        self.pos_seen = v
+
+    def position_out(self):
+        """Position shows where playback is -- unless something else drives it."""
+        p = self._position_par()
+        if p is None or self.playhead is None or not _constant_mode(p):
+            return
+        v = round(min(max(self.playhead / self.duration, 0.0), 1.0), 6)
+        if abs(float(p.eval()) - v) > 1e-7:
+            p.val = v
+        self.pos_seen = v
 
     def open_params(self):
         try:
@@ -1257,6 +1474,14 @@ class Editor:
                 self.autosave()
             elif name == 'Fit':
                 self.fit()
+            elif name in ('Start', 'Stop', 'Next'):
+                {'Start': self.start, 'Stop': self.stop, 'Next': self.next}[name]()
+            elif name == 'Audio':                   # the file or the operator: the last set
+                if str(par.eval()).strip() and self.audio_op() is not None:
+                    self.comp.par.Audioop.val = ''
+            elif name == 'Audioop':
+                if par.eval() and str(self._par('Audio', '') or '').strip():
+                    self.comp.par.Audio.val = ''
             elif name == 'Undo':
                 self.undo()
             elif name == 'Add':

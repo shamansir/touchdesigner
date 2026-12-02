@@ -251,6 +251,17 @@ class Internal(unittest.TestCase):
         self.assertFalse(media.par.play.val)
         self.assertFalse(self.comp.par.Play.val)
 
+    def test_position(self):
+        self.comp.par._p['Position'] = Par('Position', 'Float', 0.0, owner=self.comp)
+        self.m.start()
+        self.run.until(2.5)
+        self.assertAlmostEqual(self.comp.par.Position.val, self.m.t / 10.0, places=4)
+        self.assertAlmostEqual(status(self.comp)['position'], self.m.t / 10.0, places=4)
+        self.comp.par.Position.val = 0.8                  # from outside: a seek
+        self.run.frames(1)
+        self.assertGreaterEqual(self.m.t, 8.0)
+        self.assertLess(self.m.t, 8.1)
+
     def test_stop_resets(self):
         self.m.start()
         self.run.frames(30)

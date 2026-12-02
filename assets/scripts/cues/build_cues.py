@@ -24,7 +24,7 @@ TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
 # cues_core.py, trigger_machine.py, tracker_view.py or anchor_editor.py; the Code hash changes by itself.
-VERSION = '0.8.3'
+VERSION = '0.9.0'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
@@ -148,7 +148,7 @@ def _trigger_specs():
         m[0].menuNames, m[0].menuLabels = [a for a, _ in CLOCKS], [b for _, b in CLOCKS]
         return m
 
-    T, P = 'Trigger', PLAY_PAGE
+    T = 'Trigger'
     return [
         (T, 'Clock', clock, CLOCKS[0][0], None, {}),
         (T, 'Media', lambda pg, n: pg.appendOP(n, label='media'), None,
@@ -167,16 +167,43 @@ def _trigger_specs():
         (T, 'Reload', pulse('Reload'), None, None, {}),
         (T, 'Capture', pulse('Capture Baseline'), None,
          "Take every target's present value as its value before its first event", {}),
-        (P, 'Start', pulse('Start'), None, 'From 0, playing', {}),
-        (P, 'Stop', pulse('Stop'), None, 'Stop playing and go back to 0', {}),
-        (P, 'Next', pulse('Next'), None, 'Jump to the next event and fire it', {}),
+    ]
+
+
+def _play_specs(editor=False):
+    """The Play Controls page -- the same on the Trigger Machine and the
+    Anchor Editor."""
+    P = PLAY_PAGE
+
+    def pulse(label):
+        return lambda pg, n: pg.appendPulse(n, label=label)
+
+    def toggle(label):
+        return lambda pg, n: pg.appendToggle(n, label=label)
+
+    def flt(label):
+        return lambda pg, n: pg.appendFloat(n, label=label)
+
+    via = (' -- with a Machine, the Machine does it' if editor else '')
+    return [
+        (P, 'Start', pulse('Start'), None, 'From 0, playing' + via, {}),
+        (P, 'Stop', pulse('Stop'), None, 'Stop playing and go back to 0' + via, {}),
+        (P, 'Next', pulse('Next'), None, 'Jump to the next event' + via, {}),
         (P, 'Play', toggle('play'), False,
-         'Playing: the internal clock runs; with Media, the media plays', {}),
-        (P, 'Speed', flt('speed'), 1.0, 'Of the internal clock, or of the media',
+         ('Shared with the Machine; without one the audio operator plays, or a silent clock '
+          'runs' if editor else 'Playing: the internal clock runs; with Media, the media plays'),
+         {}),
+        (P, 'Speed', flt('speed'), 1.0,
+         'Shared with the Machine' if editor else 'Of the internal clock, or of the media',
          {'normMin': 0, 'normMax': 4}),
-        (P, 'Loop', toggle('loop'), False, 'Internal clock: start over at the end', {}),
+        (P, 'Loop', toggle('loop'), False,
+         'Shared with the Machine' if editor else 'Internal clock: start over at the end', {}),
         (P, 'Duration', flt('duration (0 = auto)'), 0.0,
-         'Seconds. 0: the media length, else 60', {'normMin': 0, 'normMax': 600}),
+         ('Of this view: 0 -- the Machine\'s, else the audio length, else 60' if editor
+          else 'Seconds. 0: the media length, else 60'), {'normMin': 0, 'normMax': 600}),
+        (P, 'Position', flt('position (0-1)'), 0.0,
+         'Where playback is, 0..1 of the duration -- written every frame; set it (by hand, '
+         'an expression, an export) to seek', {'normMin': 0, 'normMax': 1}),
     ]
 
 
@@ -206,9 +233,13 @@ def _restore(p, saved):
 
 
 def _trigger_page(comp):
-    """The Trigger and Play Controls pages. A parameter found on another page
+    _ensure_specs(comp, _trigger_specs() + _play_specs())
+    comp.par.Takeaudio.label = 'Audio from Anchor Editor'
+
+
+def _ensure_specs(comp, specs):
+    """Parameters by spec, in order on their pages. One found on another page
     (an older build) is made again on its page, its value / expression kept."""
-    specs = _trigger_specs()
     moved = {}
     for page_name, name, *_ in specs:
         p = comp.par[name]
@@ -242,7 +273,6 @@ def _trigger_page(comp):
                 p.help = help_
             except Exception:
                 pass
-    comp.par.Takeaudio.label = 'Audio from Anchor Editor'
 
 
 MAP_BLOCK = (('id', 'id'), ('address', 'address'))
@@ -542,7 +572,7 @@ def export_tox(comp, root=None):
 # --- the Anchor Editor ---------------------------------------------------------------------
 
 EDITOR_COLOR = (0.3, 0.6, 0.85)
-EDITOR_PAGES = ('Editor', 'Anchor', 'Version')
+EDITOR_PAGES = ('Editor', 'Play Controls', 'Anchor', 'Version')
 EDITOR_SIZE = (1280, 320)
 
 
@@ -572,10 +602,12 @@ def _editor_pages(comp):
               'with time and duration channels')
     add('Cues', lambda n: page.appendDAT(n, label='cue table'),
         help_="The Table DAT to edit; empty: whatever feeds the Machine's first input")
-    add('Audio', lambda n: page.appendFile(n, label='audio'),
-        help_="For the waveform; empty: the file of the Machine's Media operator")
-    add('Duration', lambda n: page.appendFloat(n, label='duration (0 = auto)'), 0.0,
-        normMin=0, normMax=600, help_="Used when there is no Machine: else the audio length, else 60")
+    add('Audio', lambda n: page.appendFile(n, label='audio file'),
+        help_="For the waveform; empty: the file of the Machine's Media operator. "
+              'Setting it clears Audio File In')
+    add('Audioop', lambda n: page.appendCHOP(n, label='audio file in'),
+        help_='An Audio File In CHOP: its file for the waveform, and -- without a Machine -- '
+              'what Play Controls play. Setting it clears Audio File')
     add('Follow', lambda n: page.appendToggle(n, label='follow playhead'), True,
         help_='Scroll with the playhead while playing. Scrolling or zooming by hand '
               'pauses it until the playhead comes into view again (or F)')
@@ -688,8 +720,12 @@ def _editor_network(comp):
     pexec = ensure_op(comp, parameterexecuteDAT, 'par_exec', 200, -400)
     pexec.text = EDITOR_PAR
     pexec.par.op = '..'
-    pexec.par.pars = 'Atime Aevent Aease Aduration Fit Undo Add Delete Load Save Reloadaudio'
+    pexec.par.pars = ('Atime Aevent Aease Aduration Fit Undo Add Delete Load Save Reloadaudio '
+                      'Start Stop Next Audio Audioop')
     pexec.par.onpulse = pexec.par.valuechange = True
+
+    info = ensure_op(comp, infoCHOP, 'media_info', 600, -400)      # the audio operator's position
+    info.par.op.expr = "parent().par.Audioop.eval() or ''"
 
     keys = ensure_op(comp, keyboardinDAT, 'keys', 400, -400)
     _callbacks_dat(comp, keys, 'keys_callbacks', EDITOR_KEYS, 400, -550)
@@ -717,6 +753,7 @@ def ensure_editor(comp):
     """Give `comp` (a Container COMP) everything an Anchor Editor has. Idempotent."""
     _editor_pages(comp)
     fresh = comp.op('editor') is None
+    _ensure_specs(comp, _play_specs(editor=True))
     _editor_network(comp)
     if fresh:
         comp.par.w, comp.par.h = EDITOR_SIZE

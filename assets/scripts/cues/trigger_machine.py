@@ -18,7 +18,7 @@ import re
 import traceback
 
 STATUS_CHANNELS = ('index', 'value', 'progress', 'ease', 'time', 'duration',
-                   'fired', 'playing')
+                   'fired', 'playing', 'position')
 RESOLVED_HEADER = ('index', 'time', 'seconds', 'event', 'id', 'address', 'status',
                    'note', 'ease', 'ease_s')
 CURRENT_HEADER = ('index', 'event', 'id', 'address', 'at', 'time', 'elapsed', 'value')
@@ -500,6 +500,22 @@ class Machine:
             except Exception as e:
                 self.warn(('media', name), f'cannot set {m.path} {name}: {e}')
 
+    def _point_media(self, a):
+        """Media = a. How a COMP's own OP parameter reads a path differs: keep
+        the first spelling that finds the operator."""
+        try:
+            rel = self.comp.parent().relativePath(a)
+        except Exception:
+            rel = None
+        for path_ in (f'{self.comp.name}/{a.name}', a.name, rel, a.path, f'./{a.name}'):
+            if not path_:
+                continue
+            self.comp.par.Media = path_
+            if self.comp.par.Media.eval() == a:
+                return True
+        print(f'{self.comp.path}: Media cannot be pointed at {a.path} -- set it by hand')
+        return False
+
     def take_editor_audio(self):
         """Use the Anchor Editor's audio: the `audio` Audio File In here plays
         it and becomes Media, Clock goes to Media, Duration to its length
@@ -514,6 +530,17 @@ class Machine:
                   f'taking {eds[0].path}: {[x.path for x in eds]}')
         e = eds[0]
         ed = e.op('editor').module.get(e)
+        given = ed.audio_op() if hasattr(ed, 'audio_op') else None
+        if given is not None:                       # the editor's own operator: use it
+            self._point_media(given)
+            self.comp.par.Clock = 'media'
+            length = ed.peaks.length if ed.peaks is not None else 0.0
+            self.comp.par.Duration = round(length, 3)
+            self.reset_clock()
+            self.reload(force=True)
+            print(f'{self.comp.path}: audio from {e.path}: its operator {given.path}, '
+                  f'Media = {self.comp.par.Media.eval()}')
+            return
         path = ed.audio_path()
         if not path:
             print(f'{self.comp.path}: {e.path} has no audio')
@@ -527,14 +554,7 @@ class Machine:
         pm = a.par['playmode']
         if pm is not None:
             _menu_pick(pm, 'seq')
-        # how a COMP's own OP parameter reads a path differs: keep the first
-        # spelling that finds the operator (from the parent, absolute, from itself)
-        for path_ in (f'{self.comp.name}/{a.name}', a.path, f'./{a.name}'):
-            self.comp.par.Media = path_
-            if self.comp.par.Media.eval() == a:
-                break
-        else:
-            print(f'{self.comp.path}: Media cannot be pointed at {a.path} -- set it by hand')
+        self._point_media(a)
         self.comp.par.Clock = 'media'
         length = ed.peaks.length if ed.peaks is not None else 0.0
         self.comp.par.Duration = round(length, 3)
@@ -549,6 +569,7 @@ class Machine:
         dt = 0.0 if self.last_now is None else min(max(now - self.last_now, 0.0), MAX_DT)
         self.last_now = now
         self.reload()
+        self.position_in()
         if self.mode() == 'media':
             self.sync_media()
 
@@ -581,6 +602,36 @@ class Machine:
         self.prev = t
         st = self._show(t, len(fired))
         self._show_tracker(t, st)
+        self.position_out(t)
+
+    # -- Position: 0..1 of the duration, out and in --
+
+    def position_in(self):
+        """Position changed from outside (by hand, an expression, an export): seek."""
+        p = self.comp.par['Position']
+        if p is None or self.duration <= 0:
+            return
+        v = float(p.eval())
+        seen = getattr(self, 'pos_seen', None)
+        if seen is not None and abs(v - seen) > 1e-6:
+            self.seek(v * self.duration)
+        self.pos_seen = v
+
+    def position_out(self, t):
+        """Position shows where playback is -- unless something else drives it."""
+        p = self.comp.par['Position']
+        if p is None or self.duration <= 0:
+            return
+        try:
+            constant = ParMode.CONSTANT                     # noqa: F821 -- TD global
+        except NameError:
+            constant = None
+        if constant is not None and getattr(p, 'mode', constant) != constant:
+            return
+        v = round(min(max(t / self.duration, 0.0), 1.0), 6)
+        if abs(float(p.eval()) - v) > 1e-7:
+            p.val = v
+        self.pos_seen = v
 
     def apply(self, t):
         """Write every target's value at t that differs from what was last written."""
@@ -613,7 +664,8 @@ class Machine:
         st = self.timeline.status_at(t)
         values = {'index': st['index'], 'value': st['value'], 'progress': st['progress'],
                   'ease': st['ease'], 'time': st['time'], 'duration': st['duration'],
-                  'fired': fired, 'playing': self.playing()}
+                  'fired': fired, 'playing': self.playing(),
+                  'position': (t / st['duration']) if st['duration'] > 0 else 0.0}
         const = self.comp.op('status')
         if const is not None:
             for i, name in enumerate(STATUS_CHANNELS):
