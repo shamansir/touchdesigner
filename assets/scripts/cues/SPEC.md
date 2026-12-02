@@ -168,6 +168,8 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 | outputs | 0 status CHOP · 1 `resolved` DAT (every row: time in seconds, id, address, status, note, ease) · 2 `current` DAT |
 | Trigger page | Clock, Media, Start, Next, Play, Speed, Loop, Duration (0 = auto), Jump threshold, Callbacks, Reload, Capture Baseline |
 | Mapping page | `Map` sequence of id / address (8 fixed pairs where sequences can't be made) |
+| Tracker page | Flow (vertical / horizontal), width, height, Font (monospaced) of the viewer |
+| viewer | the **tracker view** (`tracker_view.py`): one step per timed row in time order — index, time, event, and a value cell. Current step: filled with the anchor colour (the editor's hue), its time counting up, its value now; passed steps dimmed; ahead: dark with the anchor colour as border; not ok: red border; an ease: a plot of its curve. Scrolls to keep the current step a third in. Cells are a numpy image redrawn when the step, rows or size change; text is one Text TOP per colour |
 | Version page | Version, Code (hash of the two embedded modules), Built |
 | for the editor | `seek(comp, t)` (a jump: nothing fires), `toggle_play(comp)` in the `machine` module |
 | inside | `core` (cues_core.py), `machine` (trigger_machine.py), `callbacks` (yours, never overwritten), `frame` Execute DAT, `par_exec`, `media_info`, `status`, `resolved`, `current` |

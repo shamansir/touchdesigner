@@ -24,6 +24,9 @@ RESOLVED_HEADER = ('index', 'time', 'seconds', 'event', 'id', 'address', 'status
 CURRENT_HEADER = ('index', 'event', 'id', 'address', 'at', 'time', 'elapsed', 'value')
 LIVE_COLUMNS = 5        # from `time` on, rewritten every frame
 
+TRACKER_TEXT = ('bright', 'dim', 'dark', 'accent')     # tracker_<colour> DAT -> _top TOP
+TRACKER_SIZE = (960, 540)
+
 BASELINE_KEY = 'cues_baseline'
 ARM_FRAMES = 30          # frames a Start / Next waits for the clock to arrive
 MAX_DT = 0.5             # a longer frame (a hitch, a pause) advances the internal clock this much
@@ -56,6 +59,11 @@ def seek(comp, t):
 
 def toggle_play(comp):
     get(comp).toggle_play()
+
+
+def cook_tracker(comp, script_op):
+    """The `tracker` Script TOP's onCook: copy the tracker picture."""
+    get(comp).cook_tracker(script_op)
 
 
 def on_par(par):
@@ -196,6 +204,8 @@ class Machine:
         self.shown = {}          # status channel -> value last written
         self.current = _MISSING  # the row shown in `current`
         self.warned = set()
+        self.tracker = None      # tracker_view.Tracker, made on first use
+        self.tracker_failed = ''
 
     # -- panel ---------------------------------------------------------------
 
@@ -451,7 +461,8 @@ class Machine:
                     self.warn(('pulse',) + r.key, f'cannot pulse {r.address}: {e}')
             self._callback('onEvent', r)
         self.prev = t
-        self._show(t, len(fired))
+        st = self._show(t, len(fired))
+        self._show_tracker(t, st)
 
     def apply(self, t):
         """Write every target's value at t that differs from what was last written."""
@@ -500,7 +511,7 @@ class Machine:
 
         cur = self.comp.op('current')
         if cur is None:
-            return
+            return st
         row = st['current']
         blank = [''] * (len(CURRENT_HEADER) - LIVE_COLUMNS)
         if row is not self.current or cur.numRows != 2:     # a new event: the whole row
@@ -520,6 +531,55 @@ class Machine:
         for k, v in enumerate(live, start=LIVE_COLUMNS):
             if cur[1, k].val != v:                          # only what changed
                 cur[1, k] = v
+        return st
+
+    def _show_tracker(self, t, st):
+        """Feed the tracker view (the viewer): a new picture when the steps,
+        the current step or the size changed; the labels that changed."""
+        view = self.comp.op('tracker_view')
+        if view is None:
+            return
+        try:
+            if self.tracker is None:
+                self.tracker = view.module.Tracker()
+            row = st['current']
+            value = self.core.display(row.target, st['raw']) if row is not None else ''
+            w = int(self._par('Viewerw', TRACKER_SIZE[0]) or TRACKER_SIZE[0])
+            h = int(self._par('Viewerh', TRACKER_SIZE[1]) or TRACKER_SIZE[1])
+            flow = str(self._par('Flow', 'vertical')).lower()
+            drawn, changed = self.tracker.update(
+                self.core, self.rows, row, t, value, flow, w, h, self.comp.name.upper(),
+                self.duration, self.playing())
+        except Exception:
+            text = traceback.format_exc()
+            if text != self.tracker_failed:
+                print(f'{self.comp.path}: tracker view failed\n{text}')
+            self.tracker_failed = text
+            return
+        if drawn:
+            top = self.comp.op('tracker')
+            if top is not None:
+                top.cook(force=True)
+            for name in TRACKER_TEXT:
+                o = self.comp.op(f'tracker_{name}_top')
+                if o is not None:
+                    for par, v in (('resolutionw', w), ('resolutionh', h)):
+                        if o.par[par] is not None and o.par[par].eval() != v:
+                            o.par[par].val = v
+        for name, items in changed.items():
+            d = self.comp.op(f'tracker_{name}')
+            if d is None:
+                continue
+            d.clear()
+            d.appendRow(['x', 'y', 'text'])
+            for x, y, text in items:
+                d.appendRow([f'{x:.0f}', f'{h - y:.0f}', text])
+
+    def cook_tracker(self, script_op):
+        img = self.tracker.image if self.tracker is not None else None
+        if img is None:
+            return
+        script_op.copyNumpyArray(img[::-1].copy())          # TD: row 0 at the bottom
 
     def _write_resolved(self):
         d = self.comp.op('resolved')
