@@ -402,18 +402,18 @@ def _number_text(v):
 def display(target, value):
     """A target value as text, for people: a menu's name, on/off, the string,
     a number with up to 4 decimals (a Switch index too -- fractional while it
-    eases), 'pulse'. Blank for None."""
+    eases), 'pulse'. Blank for None (a pulse holds no value: always 'pulse')."""
+    kind = target.kind
+    if kind == PULSE:
+        return 'pulse'
     if value is None:
         return ''
-    kind = target.kind
     if kind == MENU:
         names = list(target.par.menuNames)
         i = int(value)
         return names[i] if 0 <= i < len(names) else str(i)
     if kind == TOGGLE:
         return 'on' if value else 'off'
-    if kind == PULSE:
-        return 'pulse'
     if kind == STRING:
         return str(value)
     return _number_text(value)
@@ -532,14 +532,31 @@ class Timeline:
     def current_index(self, t):
         return bisect.bisect_right(self.times, t + EPS) - 1
 
+    def current_group(self, t):
+        """Every event at the latest time at or before t, in table order -- they
+        all run together; [] before the first."""
+        i = self.current_index(t)
+        if i < 0:
+            return []
+        lo = bisect.bisect_left(self.times, self.times[i] - EPS)
+        return self.events[lo:i + 1]
+
+    def raw_at(self, e, t):
+        """Event e's target value at t, as shown: a pulse its own value."""
+        return e.target.value if e.target.kind == PULSE else self.value_at(e.key, t)
+
     def status_at(self, t):
         """The status CHOP's channels -- `index`: the current event's place in the
         table (Cue.index) -- the current Row as 'current', and its target's
-        value now as 'raw'."""
+        value now as 'raw'. Events at the same time run together: 'group' is
+        all of them (table order), 'current' the last of them."""
         d = self.duration
         out = {'index': -1, 'raw': None, 'value': 0.0, 'progress': 0.0, 'ease': 1.0,
-               'time': float(t), 'duration': d, 'current': None}
+               'time': float(t), 'duration': d, 'current': None, 'group': [],
+               'count': 0}
         i = self.current_index(t)
+        out['group'] = self.current_group(t)
+        out['count'] = len(out['group'])
         if i < 0:
             end = self.times[0] if self.events else d
             out['progress'] = 1.0 if end <= 0 else _clamp(t / end)
@@ -548,7 +565,7 @@ class Timeline:
         e = self.events[i]
         out['index'], out['current'] = e.cue.index, e
         kind = e.target.kind
-        out['raw'] = e.target.value if kind == PULSE else self.value_at(e.key, t)
+        out['raw'] = self.raw_at(e, t)
         out['value'] = _numeric(kind, out['raw'])
         j = bisect.bisect_right(self.times, e.time + EPS)       # next later time
         if j < len(self.times):
@@ -587,6 +604,39 @@ class Timeline:
         """The first event time after t, or None."""
         j = bisect.bisect_right(self.times, t + EPS)
         return self.times[j] if j < len(self.times) else None
+
+
+_UNSET = object()
+
+
+def writable(p):
+    """A parameter holding a plain value -- not an expression, export or bind,
+    which are left alone."""
+    mode = getattr(p, 'mode', None)
+    return mode is None or str(mode).upper().endswith('CONSTANT')
+
+
+def sync_two_way(agreed, key, mine, theirs, cast=lambda v: v, first='theirs'):
+    """Keep two parameters equal, each side free to change: whatever changed
+    since the last agreed value is copied to the other (`theirs` when both
+    did). On first contact (key not in `agreed`) the `first` side ('theirs' /
+    'mine') is taken. A side driven by an expression is read, never written.
+    -> the agreed value."""
+    a, b = cast(mine.eval()), cast(theirs.eval())
+    last = agreed.get(key, _UNSET)
+    if last is _UNSET:
+        v = b if first == 'theirs' else a
+    elif b != last:
+        v = b
+    elif a != last:
+        v = a
+    else:
+        return last
+    for p, now in ((mine, a), (theirs, b)):
+        if now != v and writable(p):
+            p.val = v
+    agreed[key] = v
+    return v
 
 
 def _clamp(x):

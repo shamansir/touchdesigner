@@ -84,11 +84,18 @@ target at or before `t`, eased from the value before it when the row has an ease
 Seeking, looping and scrubbing are always correct. Before a target's first event
 it holds its **baseline** — its value when the table was loaded.
 
-Events at the same time for the same target: the later table row wins.
+Events at the same time run together, as one step: all of them fire, each
+target gets its value, and all of them are current (the `current` DAT has a row
+for each, the tracker highlights each, the `count` channel says how many). For
+the same target, the later table row wins. The status channels that speak of
+one event (`index`, `value`, `progress`, `ease`) follow the last of them in
+table order.
 
 A parameter is written only when its value changes, so it can be tweaked by
 hand between events. One driven by an expression or export is switched to
-constant on its first write (with a note in the Textport). The baseline is
+constant on its first write (with a note in the Textport). A bound one stays
+bound: its bind master is written, so both move (a slider bound to a
+Constant CHOP moves the CHOP too). The baseline is
 taken when the table first names a target and kept on the COMP across reloads
 and saves; **Capture Baseline** retakes it from the present values.
 
@@ -121,12 +128,13 @@ next`, `ease to end`, `ids start with #: …`.
 | `ease` | 0→1 through the current event's ease; 1 when it has none |
 | `time`, `duration` | the clock and the duration in effect, seconds |
 
-The current event as text goes to the DAT `current` (CHOPs hold no text), one
-row under a header:
+The current events as text go to the DAT `current` (CHOPs hold no text), one
+row per event running now (several when they share a time, in table order)
+under a header:
 
 | column | |
 |---|---|
-| `index` `event` `id` `address` `at` | the current event; `at` is its time, seconds. Rewritten when the event changes (`index` −1, the rest blank, before the first) |
+| `index` `event` `id` `address` `at` | the event; `at` is its time, seconds. Rewritten when the step changes (one row, `index` −1, the rest blank, before the first) |
 | `time` | the clock now, seconds from 0 — live |
 | `elapsed` | seconds since the current event — live |
 | `value` | its target's value now, easing applied — live: a menu's name (`add`), `on`/`off`, the string, a number (up to 4 decimals; a Switch index too, fractional while it eases), `pulse` |
@@ -148,8 +156,9 @@ channel), or **Internal** (own clock with Speed). Pulses on the panel:
 | **Start** | time = 0, run | cue the media to 0 and play | — |
 | **Next** | jump to the next event's time | cue the media there | — |
 
-Media cueing: `cuepointunit` → Seconds, `cuepoint`, `cuepulse`, `play`
-(checked in saved files and TD's parameter help). TD only cues in **Sequential**
+Media cueing: `cuepoint` in the media's own `cuepointunit` (left as set:
+seconds as is, fraction / the length, samples or frames × the rate), then
+`cuepulse`, `play` (checked in saved files and TD's parameter help). TD only cues in **Sequential**
 Play Mode; the machine warns otherwise. The position is read through an Info
 CHOP: Movie File In `index / sample_rate`, Audio File In `sample / sample_rate`
 (the length likewise from `length` / `file_length`). CHOP clock: a `seconds`
@@ -158,10 +167,16 @@ channel, else the first one.
 Internal clock: Play, Speed, Loop. At the end it stops (Play off) or, with
 Loop, wraps and fires what is at 0 again.
 
-**Play** and **Speed** are the truth for both Internal and Media: the
-tracker's buttons set them (so the parameters always show the state), and with
-a Media clock they are copied to the media's `play` / `speed` every frame — the
-media's own Play is driven, not read. When Media changes, the media left
+**Play** and **Speed** drive both Internal and Media: the tracker's buttons
+set them (so the parameters always show the state). With a Media clock they
+are shared with the media's `play` / `speed` both ways — a change on either
+side is copied to the other, so playing, pausing or changing the speed on the
+operator itself shows here too. When the machine first sees a media operator
+(on load, or Media changed by hand) it takes the operator's state; Audio from
+Anchor Editor and Create Demo Scene give the operator the machine's state
+first instead, so pointing at it starts or stops nothing. A side driven by an
+expression, export or bind is read, never written. Its position — a Cue
+pulsed on the operator, too — is the clock. When Media changes, the media left
 behind is stopped. **Stop**: Play off, back to 0.
 
 **Audio from Anchor Editor** (pulse): the Anchor Editor whose Machine is this one
@@ -182,7 +197,7 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 | Play Controls page | Start, Stop, Next, Play, Speed, Loop, Duration (0 = auto), **Position** (0–1: written every frame while it is a plain value; set by hand, expression or export, it seeks). Older builds: these are made again here, values and expressions kept |
 | Mapping page | `Map` sequence of id / address (8 fixed pairs where sequences can't be made) |
 | Tracker page | Flow (vertical / horizontal); **Show Values**: Only Current · Past, Current · Current, Future · All — a past step shows what it held when the next later step took over (dimmed), a future one what it will set (`from → to` when it eases); **Expand Event IDs**: Don't · When Current · Past, Current · Current, Future · Always — an `#id` shown as its address; width, height, Font (monospaced) |
-| viewer | the `ui` panel showing the **tracker view** (`tracker_view.py`): one step per timed row in time order — index, time, event, and a value cell. Current step: filled with the anchor colour (the editor's hue), its time counting up, its value now — a Switch `2 <drums>`, between inputs `intro <1.33> drums`, a menu `3 <add>`; passed steps dimmed; ahead: dark with the anchor colour as border; not ok: red border; an ease: a plot of its curve. Scrolls to keep the current step a third in. Cells are a numpy image redrawn when the step, rows or size change; text is one Text TOP per colour (text placed by its baseline; Menlo 14 ≈ 10.6 px a character, text cut with `~` to its cell) |
+| viewer | the `ui` panel showing the **tracker view** (`tracker_view.py`): one step per timed row in time order — index, time, event, and a value cell. Current step (every step at that time — they run together): filled with the anchor colour (the editor's hue), its time counting up, its value now — a Switch `2 <drums>`, between inputs `intro <1.33> drums`, a menu `3 <add>`; passed steps dimmed; ahead: dark with the anchor colour as border; not ok: red border (red is never an anchor hue); an ease: a plot of its curve. Scrolls to keep the current step a third in. Cells are a numpy image redrawn when the step, rows or size change; text is one Text TOP per colour (text placed by its baseline; Menlo 14 ≈ 10.6 px a character, text cut with `~` to its cell) |
 | viewer: clicks | Play/Pause, Stop (to 0), Restart (Start), speed − / x (back to 1) / + — Speed for Internal, the media's speed for Media. A step: jump there and play on, firing what is at it. Shift+click (Shift from the `keys` Keyboard In DAT) or right-click: select it in the Anchor Editor(s) whose Machine is this one. The viewer must be active (or use View…) |
 | Version page | Version, Code (hash of the two embedded modules), Built |
 | for the editor | `seek(comp, t)` (a jump: nothing fires), `toggle_play(comp)` in the `machine` module |
@@ -190,7 +205,8 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 
 The table is reloaded whenever the cue or mapping text, the Mapping page or the
 duration changes. The status CHOP also has `fired` (rows crossed this frame),
-`playing` and `position` (0–1).
+`playing`, `position` (0–1) and `count` (how many events are current: they
+share a time; 0 before the first).
 
 ## Anchor Editor
 
@@ -213,8 +229,9 @@ with the anchors**, **chips** (one button per anchor, in time order). Built by
   Speed, Loop, Duration, Position). With a Machine: Play / Speed / Loop are
   shared — a change on either side is copied to the other (at first the
   Machine's are taken) — and Start / Stop / Next / seeking go to it. Without:
-  the Audio File In is played (cued, play, speed; position from the
-  `media_info` Info CHOP); without that either, a silent clock runs over the
+  the Audio File In is played (cued in its own Cue Point Unit; play / speed
+  shared both ways, its own state taken when first seen; position from the
+  `media_info` Info CHOP, so a Cue on it moves the playhead); without that either, a silent clock runs over the
   waveform. Next goes to the next anchor. Duration is this view's.
 - **Audio**: for the waveform; empty: the Machine's Media operator's file,
   else TD's sample music (`Samples/Audio/JeremyCaulfield…mp3`, 70 s — also
@@ -250,7 +267,8 @@ the floating viewer, right-click › View…):
   stays a clock, `12.5s` keeps its `s`. Times are written to the millisecond.
 - **Delete blanks the row** rather than removing it, so the others keep their
   index.
-- Hue per anchor from its index (golden-ratio steps: neighbours differ, an
+- Hue per anchor from its index (golden-ratio steps, orange to magenta -- no red,
+  which marks errors: neighbours differ, an
   anchor keeps its colour). Anchors past the duration are grey, beyond a red end
   line; rows the Machine could not resolve are dashed with `!`; an ease shows as
   a band along the bottom.

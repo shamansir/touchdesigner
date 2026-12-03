@@ -209,6 +209,10 @@ class TestAnchors(unittest.TestCase):
         gaps = [abs(a - b) for i, a in enumerate(hues) for b in hues[i + 1:]]
         self.assertGreater(min(gaps), 0.05)
 
+    def test_no_red_hues(self):                           # red marks rows that don't resolve
+        for i in range(200):
+            self.assertTrue(0.07 < ae.hue_of(i) < 0.93, i)
+
 
 class TestView(unittest.TestCase):
 
@@ -474,11 +478,14 @@ class TestPlayback(unittest.TestCase):
         comp.kids['media_info'] = Info(sample=44100.0, sample_rate=44100.0)
         self.assertEqual(ed.source(), 'media')
         self.assertEqual(ed.audio_path(), '/music/song.wav')
+        ed.tick(0.98)                                     # connected: a frame
         ed.start()
         ed.tick(1.0)
         self.assertTrue(song.par.play.val)
         self.assertEqual(song.par.cuepulse.pulses, 1)
-        self.assertEqual(song.par.cuepointunit.val, 'seconds')
+        self.assertEqual(song.par.cuepointunit.val, 'samples')     # its own unit, kept
+        ed.seek(2.0)
+        self.assertEqual(song.par.cuepoint.val, 2.0 * 44100)
         self.assertAlmostEqual(ed.playhead, 1.0)
 
     def test_file_or_operator(self):

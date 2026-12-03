@@ -53,6 +53,7 @@ DEMO_AUDIO = 'Audio/JeremyCaulfield_www.dumb-unit.com.mp3'   # in TD's Samples f
 TICKS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 3600)
 TICK_PX = 80
 GOLDEN = 0.618033988749895
+HUE_LO, HUE_HI = 0.08, 0.92      # orange .. magenta: no red
 
 # colours, 0-255 RGBA
 BG = (21, 23, 28, 255)
@@ -279,8 +280,9 @@ def tick_step(seconds_per_px):
 
 def hue_of(index):
     """Anchors are told apart by hue: the golden ratio spreads neighbours far
-    apart, and an anchor keeps its hue whatever is added or removed."""
-    return (index * GOLDEN) % 1.0
+    apart, and an anchor keeps its hue whatever is added or removed. Red is
+    left out -- it marks rows that don't resolve."""
+    return HUE_LO + (HUE_HI - HUE_LO) * ((index * GOLDEN) % 1.0)
 
 
 def rgb(hue, s=0.65, v=0.95, a=255):
@@ -1242,8 +1244,13 @@ class Editor:
     # the audio operator, without a Machine: played like the Machine plays Media
 
     def sync_media(self):
+        """Play / Speed shared with the audio operator both ways (its own state
+        is taken when it is first seen); its position, a Cue on it too, is
+        the playhead."""
         a = self.audio_op()
         old = self.last_audio_op
+        if old is not a:
+            self.media_agreed = {}
         if old is not None and old is not a:
             try:
                 if old.par['play'] is not None:
@@ -1253,15 +1260,14 @@ class Editor:
         self.last_audio_op = a
         if a is None:
             return
-        for name, want in (('play', bool(self._par('Play', False))),
-                           ('speed', float(self._par('Speed', 1.0) or 0.0))):
-            p = a.par[name]
-            if p is not None:
-                try:
-                    if p.eval() != want:
-                        p.val = want
-                except Exception:
-                    pass
+        for name, theirs, cast in (('Play', 'play', bool), ('Speed', 'speed', float)):
+            mine, p = self.comp.par[name], a.par[theirs]
+            if mine is None or p is None:
+                continue
+            try:
+                self.core.sync_two_way(self.media_agreed, name, mine, p, cast)
+            except Exception as e:
+                self.warn(('media', theirs), f'cannot sync {a.path} {theirs}: {e}')
 
     def media_time(self):
         """Seconds into the audio operator, from the `media_info` Info CHOP."""
@@ -1284,18 +1290,30 @@ class Editor:
         if a is None or a.par['cuepoint'] is None or a.par['cuepulse'] is None:
             self.warn('cue', 'the audio operator has no Cue Point -- use an Audio File In CHOP')
             return
-        unit = a.par['cuepointunit']
-        if unit is not None:
-            for i, n in enumerate(unit.menuNames):
-                if 'sec' in n.lower():
-                    unit.menuIndex = i
-                    break
         pm = a.par['playmode']
         if pm is not None and 'seq' not in str(pm.eval()).lower():
             self.warn('playmode', f'{a.path} Play Mode is not Sequential -- TD only cues in '
                       'Sequential')
-        a.par.cuepoint = t
+        a.par.cuepoint = self.cue_value(a, t)
         a.par.cuepulse.pulse()
+
+    def cue_value(self, a, t):
+        """t seconds in the operator's own Cue Point Unit (left as it is)."""
+        unit = a.par['cuepointunit']
+        name = str(unit.eval()).lower() if unit is not None else 'sec'
+        if 'sec' in name:
+            return t
+        if 'frac' in name:
+            length = self.peaks.length if self.peaks is not None else self.duration
+            return t / length if length else 0.0
+        info = self.comp.op('media_info')
+        rate = info['sample_rate'] if info is not None else None
+        rate = float(rate.eval()) if rate is not None else 0.0
+        if rate:
+            return t * rate                         # samples (or frames)
+        self.warn('cue-unit', f'{a.path} Cue Point Unit is {name}, rate unknown -- '
+                  'set it to seconds')
+        return t
 
     def seek(self, t):
         t = min(max(0.0, t), self.duration)

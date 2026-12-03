@@ -241,6 +241,7 @@ class Internal(unittest.TestCase):
         media.family = 'CHOP'
         self.comp.par._p['Media'].val = media
         self.comp.par.Clock = 'media'
+        self.m.sync_media()                               # first contact: a frame
         self.m.toggle_play()
         self.m.set_speed(1.5)
         self.m.sync_media()
@@ -250,6 +251,71 @@ class Internal(unittest.TestCase):
         self.m.sync_media()
         self.assertFalse(media.par.play.val)
         self.assertFalse(self.comp.par.Play.val)
+
+    def test_media_changed_on_itself_shows_here(self):
+        media = Op('/project1/song', 'audiofilein',
+                   [Par('play', 'Toggle', True), Par('speed', 'Float', 0.5)])
+        media.family = 'CHOP'
+        self.comp.par._p['Media'].val = media
+        self.comp.par.Clock = 'media'
+        self.m.sync_media()                               # first contact: its state taken
+        self.assertEqual((self.comp.par.Play.val, self.comp.par.Speed.val), (True, 0.5))
+        media.par.play.val = False                        # paused on the operator
+        media.par.speed.val = 2.0
+        self.m.sync_media()
+        self.assertEqual((self.comp.par.Play.val, self.comp.par.Speed.val), (False, 2.0))
+        self.m.set_speed(1.0)                             # and back from here
+        self.m.sync_media()
+        self.assertEqual(media.par.speed.val, 1.0)
+
+    def test_media_expression_is_not_overridden(self):
+        media = Op('/project1/song', 'audiofilein',
+                   [Par('play', 'Toggle', False), Par('speed', 'Float', 0.5)])
+        media.family = 'CHOP'
+        media.par.speed.mode = 'ParMode.EXPRESSION'
+        self.comp.par._p['Media'].val = media
+        self.comp.par.Clock = 'media'
+        self.m.sync_media()
+        self.m.set_speed(3.0)
+        self.m.sync_media()
+        self.assertEqual(media.par.speed.val, 0.5)        # driven elsewhere: left alone
+        media.par.speed.val = 0.25                        # its expression moves it
+        self.m.sync_media()
+        self.assertEqual(self.comp.par.Speed.val, 0.25)
+
+    def test_bound_parameter_stays_bound(self):
+        class Mode:
+            CONSTANT, EXPRESSION, BIND = 'c', 'e', 'b'
+        tm.ParMode = Mode
+        try:
+            master = Par('const0value', 'Float', 0.0)
+            slider = Par('value0', 'Float', 0.0)
+            slider.mode, slider.bindMaster, master.mode = Mode.BIND, master, Mode.CONSTANT
+            t = core.Target(None, slider, core.NUMBER, 0.5)
+            self.assertFalse(tm.write_value(core, t, 0.5))           # nothing taken over
+            self.assertEqual((slider.mode, master.val), (Mode.BIND, 0.5))
+            driven = Par('opacity', 'Float', 0.0)
+            driven.mode = Mode.EXPRESSION
+            t = core.Target(None, driven, core.NUMBER, 0.25)
+            self.assertTrue(tm.write_value(core, t, 0.25))           # an expression: taken
+            self.assertEqual((driven.mode, driven.val), (Mode.CONSTANT, 0.25))
+        finally:
+            del tm.ParMode
+
+    def test_two_way_sync(self):
+        P = type(self.comp.par.Clock)
+        a, b, agreed = P('a', 'Float', 1.0), P('b', 'Float', 2.0), {}
+        self.assertEqual(core.sync_two_way(agreed, 'x', a, b), 2.0)   # theirs first
+        self.assertEqual(a.val, 2.0)
+        a.val = 3.0
+        core.sync_two_way(agreed, 'x', a, b)
+        self.assertEqual(b.val, 3.0)
+        a.val, b.val = 4.0, 5.0                                         # both: theirs
+        core.sync_two_way(agreed, 'x', a, b)
+        self.assertEqual((a.val, b.val), (5.0, 5.0))
+        c, d = P('c', 'Float', 1.0), P('d', 'Float', 2.0)
+        self.assertEqual(core.sync_two_way({}, 'x', c, d, first='mine'), 1.0)
+        self.assertEqual(d.val, 1.0)
 
     def test_position(self):
         self.comp.par._p['Position'] = Par('Position', 'Float', 0.0, owner=self.comp)
@@ -328,6 +394,25 @@ class Internal(unittest.TestCase):
         run.frames(1)
         live = dict(zip(*comp.op('current').data))
         self.assertEqual((live['value'], live['elapsed']), ('multiply', '0.500'))
+
+    def test_events_at_the_same_time_run_together(self):
+        comp, w, m = scene([('1', 'level/opacity/0.5'), ('1', 'comp/operand/add'),
+                            ('1', 'movie/cuepulse'), ('3', 'level/opacity/0')])
+        run = Run(m)
+        m.start()
+        run.until(1.5)
+        self.assertEqual(w['level'].par.opacity.val, 0.5)
+        self.assertEqual(w['comp'].par.operand.val, 'add')
+        self.assertEqual(w['movie'].par.cuepulse.pulses, 1)
+        self.assertEqual(status(comp)['count'], 2 + 1)
+        cur = comp.op('current').data
+        self.assertEqual([r[0] for r in cur[1:]], ['0', '1', '2'])
+        live = [dict(zip(cur[0], r)) for r in cur[1:]]
+        self.assertEqual([d['value'] for d in live], ['0.5', 'add', 'pulse'])
+        self.assertTrue(all(d['elapsed'] == live[0]['elapsed'] for d in live))
+        run.until(3.5)
+        cur = comp.op('current').data
+        self.assertEqual((len(cur), cur[1][0], status(comp)['count']), (2, '3', 1))
 
     def test_next_jumps_and_fires_that_event(self):
         self.m.next()                       # from 0 to 1: the pulse

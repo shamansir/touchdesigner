@@ -49,6 +49,7 @@ H_HEAD_W = 80           # horizontal flow: the column of titles
 H_COL_W = 196           # horizontal flow: one step
 CURRENT_AT = 1 / 3      # where the current step is kept when the steps scroll
 GOLDEN = 0.618033988749895
+HUE_LO, HUE_HI = 0.08, 0.92      # orange .. magenta: no red
 SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0)
 
 BG = (0.02, 0.045, 0.06)
@@ -62,8 +63,9 @@ DARK = TEXT_COLORS['dark']
 
 
 def hue_of(index):
-    """As anchor_editor.hue_of: the golden ratio spreads neighbours apart."""
-    return (index * GOLDEN) % 1.0
+    """As anchor_editor.hue_of: the golden ratio spreads neighbours apart. Red is
+    left out -- it marks rows that don't resolve."""
+    return HUE_LO + (HUE_HI - HUE_LO) * ((index * GOLDEN) % 1.0)
 
 
 def anchor_rgb(index, s=0.65, v=0.95):
@@ -130,10 +132,30 @@ SHOW = ('current', 'past', 'future', 'all')            # Show Values
 EXPAND = ('never', 'current', 'past', 'future', 'always')   # Expand Event IDs
 
 
-def _when(k, current):
+def _current(current):
+    """The current steps as a set of step numbers: given as one number, several,
+    or None. Steps at the same time are all current -- they run together."""
     if current is None:
+        return frozenset()
+    if isinstance(current, int):
+        return frozenset((current,))
+    return frozenset(current)
+
+
+def _when(items, k, current, at=None):
+    """'past' / 'current' / 'future' for step k. `current`: a set of step
+    numbers; `at`: their time (None: the earliest current step's)."""
+    current = _current(current)
+    if k in current:
+        return 'current'
+    if not current:
         return 'future'
-    return 'past' if k < current else 'current' if k == current else 'future'
+    if at is None:
+        at = items[min(current)].time
+    t = items[k].time
+    if at is not None and t is not None:
+        return 'past' if t <= at + 1e-9 else 'future'
+    return 'past' if k < min(current) else 'future'
 
 
 def shows(option, when):
@@ -361,7 +383,9 @@ def paint_buttons(img, lay, playing):
 
 
 def paint(lay, items, current, playing):
-    """The image for a layout: float32 RGBA, rows top-down."""
+    """The image for a layout: float32 RGBA, rows top-down. `current`: the
+    current step number, or a set of them (steps at the same time)."""
+    current = _current(current)
     img = np.empty((lay.h, lay.w, 4), np.float32)
     img[..., :3] = BG
     img[..., 3] = 1.0
@@ -372,8 +396,8 @@ def paint(lay, items, current, playing):
     for i, cells in enumerate(lay.cells):
         k = lay.first + i
         s = items[k]
-        is_cur = k == current
-        passed = current is not None and k < current
+        when = _when(items, k, current)
+        is_cur, passed = when == 'current', when == 'past'
         col = anchor_rgb(s.index)
         if is_cur:
             for name, rect in cells.items():
@@ -411,9 +435,14 @@ def paint(lay, items, current, playing):
 def labels(lay, items, current, t, value, title, duration, speed, events=None,
            values=None):
     """{colour: [(x, baseline y from the top, text)]} -- one list per Text TOP.
-    events / values: {step: text} for the steps that show something else
-    than the event as written / nothing."""
+    `current`: a step number or a set of them; `value`: the current steps'
+    value now -- one text for all, or {step: text}. events / values:
+    {step: text} for the steps that show something else than the event as
+    written / nothing."""
     events, values = events or {}, values or {}
+    current = _current(current)
+    if not isinstance(value, dict):
+        value = {k: value for k in current}
     out = {k: [] for k in TEXT_COLORS}
 
     def put(cls, x, cy, text):
@@ -441,13 +470,13 @@ def labels(lay, items, current, t, value, title, duration, speed, events=None,
     for i, cells in enumerate(lay.cells):
         k = lay.first + i
         s = items[k]
-        is_cur = k == current
-        passed = current is not None and k < current
+        when = _when(items, k, current)
+        is_cur, passed = when == 'current', when == 'past'
         cls = 'dark' if is_cur else ('dim' if passed or not s.ok else 'bright')
         texts = {'index': str(s.index),
                  'time': clock(t if is_cur else s.time),
                  'event': events.get(k, s.event),
-                 'value': value if is_cur else values.get(k, '')}
+                 'value': value.get(k, '') if is_cur else values.get(k, '')}
         for name, (x0, y0, x1, y1) in cells.items():
             cy = (y0 + y1) / 2
             if name == 'event':
@@ -473,14 +502,25 @@ class Tracker:
         self.text = {}
         self.layout = None
 
-    def update(self, core, rows, current_row, t, value, flow, w, h, title, duration,
+    def update(self, core, rows, current_rows, t, values_now, flow, w, h, title, duration,
                playing, speed=1.0, show='current', expand='never', timeline=None):
-        """-> (image changed, {colour: labels} of the colours whose labels changed)."""
+        """-> (image changed, {colour: labels} of the colours whose labels changed).
+        current_rows: the rows running now -- all those at the latest time (one
+        Row or None is taken as one or none); values_now: their values now, as
+        text, in the same order (or one text for all)."""
         if rows is not self.rows:
             self.rows, self.items = rows, steps(core, rows)
-        current = next((k for k, s in enumerate(self.items) if s.row is current_row), None) \
-            if current_row is not None else None
-        lay = self.layout = Layout(len(self.items), current, flow, int(w), int(h), title)
+        if current_rows is None:
+            current_rows = []
+        elif not isinstance(current_rows, (list, tuple)):
+            current_rows = [current_rows]
+        if not isinstance(values_now, (list, tuple)):
+            values_now = [values_now] * len(current_rows)
+        place = {id(s.row): k for k, s in enumerate(self.items)}
+        now = {place[id(r)]: v for r, v in zip(current_rows, values_now) if id(r) in place}
+        current = frozenset(now)
+        lay = self.layout = Layout(len(self.items), min(current) if current else None,
+                                   flow, int(w), int(h), title)
         scene = (lay.key(), id(self.items), current, bool(playing))
         drawn = scene != self.scene
         if drawn:
@@ -489,11 +529,11 @@ class Tracker:
         events, values = {}, {}
         for i in range(len(lay.cells)):
             k = lay.first + i
-            when = _when(k, current)
+            when = _when(self.items, k, current)
             events[k] = event_text(self.items[k], when, expand)
             if when != 'current' and shows(show, when):
                 values[k] = step_value(core, timeline, self.items, k, when)
-        text = labels(lay, self.items, current, t, value, title, duration, speed,
+        text = labels(lay, self.items, current, t, now, title, duration, speed,
                       events, values)
         changed = {k: v for k, v in text.items() if self.text.get(k) != v}
         self.text = text

@@ -18,7 +18,7 @@ import re
 import traceback
 
 STATUS_CHANNELS = ('index', 'value', 'progress', 'ease', 'time', 'duration',
-                   'fired', 'playing', 'position')
+                   'fired', 'playing', 'position', 'count')
 RESOLVED_HEADER = ('index', 'time', 'seconds', 'event', 'id', 'address', 'status',
                    'note', 'ease', 'ease_s')
 CURRENT_HEADER = ('index', 'event', 'id', 'address', 'at', 'time', 'elapsed', 'value')
@@ -161,20 +161,35 @@ def read_value(core, target):
 
 def _constant(p):
     """A parameter driven by an expression or export ignores .val -- take it
-    over. Returns True when it had to."""
+    over. Returns True when it had to. A bound one is kept bound (see
+    _bound_to)."""
     try:
         constant = ParMode.CONSTANT          # noqa: F821 -- TD global
     except NameError:
         return False
-    if p.mode != constant:
+    if p.mode != constant and _bound_to(p) is None:
         p.mode = constant
         return True
     return False
 
 
+def _bound_to(p):
+    """The bind master of a bound parameter (None if p is not bound): writing
+    there moves both, and the bind stays."""
+    try:
+        bind = ParMode.BIND                  # noqa: F821 -- TD global
+    except NameError:
+        return None
+    if getattr(p, 'mode', None) != bind:
+        return None
+    m = getattr(p, 'bindMaster', None)
+    return m if m is not None and hasattr(m, 'val') else p
+
+
 def write_value(core, target, v):
     p, k = target.par, target.kind
     took_over = _constant(p)
+    p = _bound_to(target.par) or p
     if k == core.MENU:
         p.menuIndex = int(v)
     elif k == core.TOGGLE:
@@ -296,17 +311,29 @@ class Machine:
         if pm is not None and 'seq' not in str(pm.eval()).lower():
             self.warn('playmode', f'{m.path} Play Mode is not Sequential -- TD only '
                       f'cues in Sequential, Start / Next will not move it')
-        unit = m.par['cuepointunit']
-        value = t
-        if unit is not None and not _menu_pick(unit, 'sec'):
-            _, length = self.media_info()
-            if length and _menu_pick(unit, 'frac'):
-                value = t / length
-        m.par.cuepoint = value
+        m.par.cuepoint = self.cue_value(m, t)
         m.par.cuepulse.pulse()
         if play and m.par['play'] is not None:
             m.par.play = True
         return True
+
+    def cue_value(self, m, t):
+        """t seconds in the media's own Cue Point Unit (left as it is)."""
+        unit = m.par['cuepointunit']
+        name = str(unit.eval()).lower() if unit is not None else 'sec'
+        if 'sec' in name:
+            return t
+        _, length = self.media_info()
+        if 'frac' in name:
+            return t / length if length else 0.0
+        info = self.comp.op('media_info')
+        rate = info['sample_rate'] if info is not None else None
+        rate = float(rate.eval()) if rate is not None else 0.0
+        if rate:
+            return t * rate                         # samples / frames
+        self.warn('cue-unit', f'{m.path} Cue Point Unit is {name}, rate unknown -- '
+                  'set it to seconds')
+        return t
 
     # -- duration and loading ------------------------------------------------
 
@@ -459,8 +486,9 @@ class Machine:
             self.cue_media(0.0, play=False)
         self.prev, self.armed = None, None
 
-    # Play and Speed on the panel are the truth for every clock: the tracker's
-    # buttons set them, and with a media clock they are copied to the media.
+    # Play and Speed on the panel drive every clock: the tracker's buttons set
+    # them. With a media clock they are shared with the media both ways --
+    # playing, pausing or changing its speed on the operator itself shows here.
 
     def speed(self):
         return float(self._par('Speed', 1.0) or 0.0)
@@ -474,10 +502,13 @@ class Machine:
         self._set_play(not self._par('Play', False))
 
     def sync_media(self):
-        """Media clock: the media plays when Play is on, at Speed. A media
-        operator left behind (Media changed) is stopped."""
+        """Media clock: Play and Speed shared with the media both ways (its own
+        state is taken when it is first seen); its position (a Cue on it, too)
+        is the clock. A media operator left behind (Media changed) is stopped."""
         m = self.media()
         old = getattr(self, 'last_media', None)
+        if old is not m:
+            self.media_agreed = {}                      # a new operator: take its state
         if old is not None and old is not m:
             try:
                 if old.par['play'] is not None:
@@ -491,19 +522,28 @@ class Machine:
             self.warn('no-media', 'Clock is Media but Media is empty or not found -- '
                       'Play does nothing')
             return
-        for name, want in (('play', bool(self._par('Play', False))), ('speed', self.speed())):
-            p = m.par[name]
-            if p is None:
+        for name, theirs, cast in (('Play', 'play', bool), ('Speed', 'speed', float)):
+            mine, p = self.comp.par[name], m.par[theirs]
+            if mine is None or p is None:
                 continue
             try:
-                if p.eval() != want:
-                    p.val = want
+                self.core.sync_two_way(self.media_agreed, name, mine, p, cast)
             except Exception as e:
-                self.warn(('media', name), f'cannot set {m.path} {name}: {e}')
+                self.warn(('media', theirs), f'cannot sync {m.path} {theirs}: {e}')
+
+    def adopt_media(self, a):
+        """About to make `a` the Media: it takes this machine's Play / Speed first,
+        so pointing at it neither starts nor stops anything."""
+        for name, theirs in (('Play', 'play'), ('Speed', 'speed')):
+            mine, p = self.comp.par[name], a.par[theirs]
+            if mine is not None and p is not None and self.core.writable(p):
+                p.val = mine.eval()
 
     def _point_media(self, a):
         """Media = a. How a COMP's own OP parameter reads a path differs: keep
-        the first spelling that finds the operator."""
+        the first spelling that finds the operator. `a` takes Play / Speed
+        from here first."""
+        self.adopt_media(a)
         try:
             rel = self.comp.parent().relativePath(a)
         except Exception:
@@ -666,7 +706,8 @@ class Machine:
         values = {'index': st['index'], 'value': st['value'], 'progress': st['progress'],
                   'ease': st['ease'], 'time': st['time'], 'duration': st['duration'],
                   'fired': fired, 'playing': self.playing(),
-                  'position': (t / st['duration']) if st['duration'] > 0 else 0.0}
+                  'position': (t / st['duration']) if st['duration'] > 0 else 0.0,
+                  'count': st['count']}
         const = self.comp.op('status')
         if const is not None:
             for i, name in enumerate(STATUS_CHANNELS):
@@ -678,25 +719,27 @@ class Machine:
         cur = self.comp.op('current')
         if cur is None:
             return st
-        row = st['current']
+        group = tuple(st['group'])                  # events at the same time run together
         blank = [''] * (len(CURRENT_HEADER) - LIVE_COLUMNS)
-        if row is not self.current or cur.numRows != 2:     # a new event: the whole row
-            self.current = row
+        if group != self.current or cur.numRows != max(len(group), 1) + 1:
+            self.current = group                    # a new step: the whole rows
             cur.clear()
             cur.appendRow(CURRENT_HEADER)
-            if row is None:
+            if not group:
                 cur.appendRow([-1, '', '', '', ''] + blank)
-            else:
+            for row in group:
                 cur.appendRow([row.cue.index, row.cue.event, row.id, row.address,
                                _secs(row.time)] + blank)
-        live = [_secs(t)]
-        if row is None:
-            live += ['', '']
-        else:
-            live += [_secs(t - row.time), self.core.display(row.target, st['raw'])]
-        for k, v in enumerate(live, start=LIVE_COLUMNS):
-            if cur[1, k].val != v:                          # only what changed
-                cur[1, k] = v
+        for n, row in enumerate(group or (None,), start=1):
+            live = [_secs(t)]
+            if row is None:
+                live += ['', '']
+            else:
+                live += [_secs(t - row.time),
+                         self.core.display(row.target, self.timeline.raw_at(row, t))]
+            for k, v in enumerate(live, start=LIVE_COLUMNS):
+                if cur[n, k].val != v:                      # only what changed
+                    cur[n, k] = v
         return st
 
     def _show_tracker(self, t, st):
@@ -708,14 +751,14 @@ class Machine:
         try:
             if self.tracker is None:
                 self.tracker = view.module.Tracker()
-            row = st['current']
+            group = st['group']
             show = getattr(self.core, 'display_long', self.core.display)
-            value = show(row.target, st['raw']) if row is not None else ''
+            values = [show(r.target, self.timeline.raw_at(r, t)) for r in group]
             w = int(self._par('Viewerw', TRACKER_SIZE[0]) or TRACKER_SIZE[0])
             h = int(self._par('Viewerh', TRACKER_SIZE[1]) or TRACKER_SIZE[1])
             flow = str(self._par('Flow', 'vertical')).lower()
             drawn, changed = self.tracker.update(
-                self.core, self.rows, row, t, value, flow, w, h, self.comp.name.upper(),
+                self.core, self.rows, group, t, values, flow, w, h, self.comp.name.upper(),
                 self.duration, self.playing(), self.speed(),
                 show=str(self._par('Showvalues', 'current')).lower(),
                 expand=str(self._par('Expandids', 'never')).lower(),

@@ -88,6 +88,27 @@ class TestTracker(unittest.TestCase):
         self.assertEqual(m.tracker.scene[0][2], 'horizontal')
 
 
+    def test_steps_at_the_same_time_are_all_current(self):
+        comp, world, m = scene([('1', 'level/opacity/0.5'), ('1', 'comp/operand/add'),
+                                ('3', 'level/opacity/0'), ('0', 'level/opacity/1')])
+        comp._children['tracker_view'] = Module()
+        for name in tm.TRACKER_TEXT:
+            comp._children[f'tracker_{name}'] = Table(f'tracker_{name}')
+        m.start()
+        Run(m).until(1.5)
+        self.assertEqual(m.tracker.scene[2], frozenset({1, 2}))     # steps in time order
+        dark = texts(comp, 'dark')
+        self.assertIn('level/opacity/0.5', dark)
+        self.assertIn('comp/operand/add', dark)
+        self.assertIn('0.5', dark)
+        self.assertIn('1 <add>', dark)
+        self.assertEqual(sum(t.startswith('0:01.') and t != '0:01.000' for t in dark), 2)
+        self.assertIn('level/opacity/1', texts(comp, 'dim'))       # 0: passed
+        self.assertIn('level/opacity/0', texts(comp, 'bright'))    # 3: ahead
+        items = m.tracker.items
+        self.assertEqual([tv._when(items, k, {1, 2}) for k in range(4)],
+                         ['past', 'current', 'current', 'future'])
+
     def test_display_long(self):
         comp, world, m = scene(CUES)
         m.tick(0.0)

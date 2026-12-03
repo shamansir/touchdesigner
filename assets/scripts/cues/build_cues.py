@@ -24,7 +24,7 @@ TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
 # cues_core.py, trigger_machine.py, tracker_view.py or anchor_editor.py; the Code hash changes by itself.
-VERSION = '0.10.0'
+VERSION = '0.12.1'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
@@ -32,11 +32,37 @@ TAG = 'cues'
 PAGE_ORDER = ('Trigger', 'Play Controls', 'Mapping', 'Tracker', 'Version')
 
 
-def _source_path(rel):
+SOURCE = None   # the folder of the .py files; None: found by _source_dir()
+
+
+def _source_dir():
+    """Where cues_core.py and the rest are: SOURCE if set, else next to the
+    file this DAT is synced to (any project, anywhere), else
+    <project folder>/assets/scripts/cues, else next to this file."""
+    if SOURCE:
+        return SOURCE
+    found = []
     try:
-        return os.path.join(project.folder, HERE, rel)
+        f = me.par.file.eval()                          # noqa: F821 -- TD: this DAT
+        if f:
+            if not os.path.isabs(f):
+                f = os.path.join(project.folder, f)     # noqa: F821
+            found.append(os.path.dirname(f))
+    except Exception:
+        pass
+    try:
+        found.append(os.path.join(project.folder, HERE))  # noqa: F821
     except NameError:
-        return os.path.join(os.path.dirname(os.path.abspath(__file__)), rel)
+        pass
+    found.append(os.path.dirname(os.path.abspath(__file__)))
+    for d in found:
+        if os.path.isfile(os.path.join(d, 'cues_core.py')):
+            return d
+    return found[0]
+
+
+def _source_path(rel):
+    return os.path.join(_source_dir(), rel)
 
 
 def _read(rel):
@@ -580,8 +606,12 @@ EDITOR_PAGES = ('Editor', 'Play Controls', 'Anchor', 'Version')
 EDITOR_SIZE = (1280, 320)
 
 
-def _adder(page, have):
+def _adder(page, have, order=None):
+    """add(name, make, ...) makes a parameter the page lacks; `order`, when
+    given, collects every name asked for, in order (see _keep_order)."""
     def add(name, make, default=None, help_=None, **attrs):
+        if order is not None:
+            order.append(name)
         if name in have:
             return
         p = make(name)[0]
@@ -597,10 +627,37 @@ def _adder(page, have):
     return add
 
 
+def _keep_order(comp, page_name, want, rebuild):
+    """Parameters of an older build sit where they were added -- at the end.
+    From the first one out of the order `want`, they are made again (by
+    `rebuild`, which adds what is missing in order), values and expressions kept."""
+    page = get_page(comp, page_name)
+    have = [p.name for p in page.pars if p.name in want]
+    target = [n for n in want if n in have]
+    k = next((i for i, (a, b) in enumerate(zip(have, target)) if a != b), None)
+    if k is None:
+        return
+    redo = target[k:]
+    saved = {n: _capture(comp.par[n]) for n in redo}
+    for n in redo:
+        comp.par[n].destroy()
+    rebuild(comp)
+    for n, s in saved.items():
+        if comp.par[n] is not None:
+            _restore(comp.par[n], s)
+    print(f'  {comp.path}: {page_name} page put in order ({", ".join(redo)})')
+
+
 def _editor_pages(comp):
+    order = []
+    _editor_page_pars(comp, order)
+    _keep_order(comp, 'Editor', order, lambda c: _editor_page_pars(c, []))
+
+
+def _editor_page_pars(comp, order):
     have = custom_names(comp)
     page = get_page(comp, 'Editor')
-    add = _adder(page, have)
+    add = _adder(page, have, order)
     add('Machine', lambda n: page.appendOP(n, label='machine'),
         help_='A Trigger Machine (playhead, duration, seeking, statuses), or any CHOP '
               'with time and duration channels')

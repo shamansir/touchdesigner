@@ -298,6 +298,15 @@ class Status(unittest.TestCase):
         self.assertEqual(s['current'].target.kind, c.PULSE)
         self.assertEqual(s['value'], 1.0)
 
+    def test_events_at_the_same_time_are_one_group(self):
+        self.assertEqual(self.tl.current_group(5), [])
+        self.assertEqual([e.cue.index for e in self.tl.current_group(15)], [0])
+        s = self.tl.status_at(30)
+        self.assertEqual([e.cue.index for e in s['group']], [1, 2])
+        self.assertEqual(s['count'], 2)
+        self.assertEqual(self.tl.raw_at(s['group'][0], 30), 1)       # add: menu index
+        self.assertEqual([e.cue.index for e in self.tl.current_group(45)], [3])
+
     def test_last_event_runs_to_duration_with_ease(self):
         s = self.tl.status_at(45)
         self.assertEqual(s['index'], 3)
