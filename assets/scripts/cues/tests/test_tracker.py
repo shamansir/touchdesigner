@@ -237,5 +237,131 @@ class TestClicks(unittest.TestCase):
         self.assertFalse(self.m.shift)
 
 
+class TestStepSelector(unittest.TestCase):
+
+    def setUp(self):
+        self.comp, self.m = machine()
+        self.run = Run(self.m)
+        self.run.frames(1)
+
+    def press(self, name):
+        r = self.m.tracker.layout.buttons[name]
+        self.m.click((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+        self.run.frames(1)
+
+    def keys(self, *names):
+        for n in names:
+            self.m.on_key((n, n if len(n) == 1 else '', False, False, False, False, False,
+                           False, False, False, False, True, 0))
+        self.run.frames(1)
+
+    def test_footer_shows_the_current_ids(self):
+        acc = texts(self.comp, 'accent')
+        self.assertIn('STEP', acc)
+        self.assertIn('0', acc)
+
+    def test_next_and_prev_keep_paused(self):
+        self.press('next')
+        self.assertEqual((self.m.t, self.comp.par.Play.val), (1.0, False))
+        self.press('next')
+        self.press('next')                                # #mystery at 3: no event there
+        self.assertEqual(self.m.t, 3.0)
+        self.assertIn('2', texts(self.comp, 'accent'))    # still step 2 running
+        self.press('prev')
+        self.assertEqual(self.m.t, 2.0)
+        self.press('prev'); self.press('prev'); self.press('prev')
+        self.assertEqual(self.m.t, 0.0)                   # stays at the first
+
+    def test_next_while_playing_plays_on_and_fires(self):
+        self.m.start()
+        self.run.frames(2)
+        self.press('next')                                # the pulse at 1
+        self.assertTrue(self.comp.par.Play.val)
+        self.run.frames(1)
+        self.assertEqual(self.m.comp.op('status').par.const0value.val, 1)
+
+    def test_prev_while_playing_goes_to_the_steps_start(self):
+        self.m.start()
+        self.run.until(2.5)
+        self.press('prev')
+        self.run.frames(1)
+        self.assertLess(self.m.t, 2.1)
+
+    def test_type_an_index(self):
+        self.press('step')
+        self.assertEqual(self.m.tracker.editing, '')
+        self.keys('4')
+        self.assertIn('4_', texts(self.comp, 'bright'))
+        self.keys('enter')
+        self.assertIsNone(self.m.tracker.editing)
+        self.assertEqual(self.m.t, 4.0)
+        self.press('step')
+        self.keys('9', '9', 'enter')                      # past the last: the last
+        self.assertEqual(self.m.t, 4.0)
+        self.press('step')
+        self.keys('2', 'escape')
+        self.assertEqual(self.m.t, 4.0)
+        self.press('step')
+        self.keys('1', 'backspace', '2', 'enter')
+        self.assertEqual(self.m.t, 2.0)
+
+    def test_click_elsewhere_ends_typing(self):
+        self.press('step')
+        self.press('faster')
+        self.assertIsNone(self.m.tracker.editing)
+
+    def test_key_event_forms(self):
+        from collections import namedtuple
+        Info = namedtuple('Info', 'key webCode character shift state')
+        self.assertEqual(tv.key_event((Info('1', 'Digit1', '1', False, True),)),
+                         ('1', False, True))
+        self.assertEqual(tv.key_event((Info('Numpad7', 'Numpad7', '', False, True),))[0], '7')
+        self.assertEqual(tv.key_event((Info('Return', 'Enter', '', False, True),))[0], 'enter')
+        self.assertEqual(tv.key_event(('esc', '', 0, 0, 0, 0, 0, 0, 1, 0, 0, 1))[1:],
+                         (True, True))
+
+
+class TestScroll(unittest.TestCase):
+    ROWS = [('time', 'event')] + [(str(i), f'level/opacity/{i / 100}') for i in range(60)]
+
+    def setUp(self):
+        self.comp, world, self.m = scene(self.ROWS)
+        self.comp._children['tracker_view'] = Module()
+        for name in tm.TRACKER_TEXT:
+            self.comp._children[f'tracker_{name}'] = Table(f'tracker_{name}')
+        self.comp.par.Duration = 100
+        self.run = Run(self.m)
+        self.run.frames(1)
+
+    def test_selected_step_goes_to_the_top_and_stays_while_paused(self):
+        self.m.go_step(30)
+        self.run.frames(3)
+        lay = self.m.tracker.layout
+        self.assertEqual(lay.first, 30)
+        self.assertEqual(self.m.t, 30.0)
+
+    def test_pin_released_once_playing_past_the_view(self):
+        self.m.go_step(30)
+        self.run.frames(2)
+        visible = self.m.tracker.layout.visible
+        self.m.toggle_play()
+        self.run.until(30 + visible - 0.5)
+        self.assertEqual(self.m.tracker.layout.first, 30)            # still in view
+        self.run.until(30 + visible + 0.5)
+        self.assertIsNone(self.m.tracker.pin)
+        first = self.m.tracker.layout.first
+        self.assertTrue(first < 30 + visible < first + visible)      # followed again
+
+    def test_wheel_scrolls_until_the_next_step(self):
+        self.m.go_step(10)
+        self.run.frames(2)
+        self.m.tracker.scroll_by(3)
+        self.run.frames(1)
+        self.assertEqual(self.m.tracker.layout.first, 13)
+        self.m.toggle_play()
+        self.run.until(11.1)                              # the next step: follow again
+        self.assertIsNone(self.m.tracker.pin)
+
+
 if __name__ == '__main__':
     unittest.main()

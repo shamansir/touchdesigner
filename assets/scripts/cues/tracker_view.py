@@ -14,6 +14,8 @@ like a music tracker) or horizontal (columns).
     ease      a little plot of the easing curve in the event cell
 
 Header: the name, Play/Pause, Stop, Restart, speed - / x / +, the clock.
+Footer: the step selector -- < / > and the current step index(es), typed in
+when clicked. A selected step scrolls to the top; the wheel scrolls.
 
 The anchor colour is the Anchor Editor's: hue from the cue index.
 
@@ -48,6 +50,12 @@ COLUMNS = (('index', '#', 52), ('time', 'TIME', 112), ('event', 'EVENT', None),
 H_HEAD_W = 80           # horizontal flow: the column of titles
 H_COL_W = 196           # horizontal flow: one step
 CURRENT_AT = 1 / 3      # where the current step is kept when the steps scroll
+FOOT = 46               # step selector strip
+STEP_W = (78, 320)      # the step field: min, max width
+WHEEL_ROWS = 3          # steps scrolled per wheel notch
+PIN_GRACE = 30          # updates a selected step may take to become current
+NEXT_EPS = 0.002        # Next: a step this close after the playhead counts as here
+PREV_EPS = 0.05         # Prev: ... before the playhead (playing on from a step)
 GOLDEN = 0.618033988749895
 HUE_LO, HUE_HI = 0.08, 0.92      # orange .. magenta: no red
 SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0)
@@ -196,21 +204,38 @@ def step_value(core, timeline, items, k, when):
 
 # --- layout ----------------------------------------------------------------------------
 
-BUTTONS = ('play', 'stop', 'restart', 'slower', 'speed', 'faster')
+BUTTONS = ('play', 'stop', 'restart', 'slower', 'speed', 'faster', 'prev', 'step', 'next')
+STEP_LABEL = 'STEP'
+
+
+def step_field_w(text):
+    return min(max(text_w(text) + 24, STEP_W[0]), STEP_W[1])
 
 
 class Layout:
     """Where everything goes. `cells[i]` is {column: (x0, y0, x1, y1)} for
-    the i-th visible step, steps[first + i]; `buttons` {name: rect}."""
+    the i-th visible step, steps[first + i]; `buttons` {name: rect}.
+    `first`: the first visible step when scrolled by hand (None: keep the
+    current step a third in)."""
 
-    def __init__(self, n, current, flow, w, h, title=''):
+    def __init__(self, n, current, flow, w, h, title='', step_text='', first=None):
         self.w, self.h, self.flow = w, h, flow
         self.frame = (PAD, PAD, w - PAD, h - PAD)
         left, right = PAD + INSET, w - PAD - INSET
-        top, bottom = PAD + HEAD + 4, h - PAD - INSET
+        top, bottom = PAD + HEAD + 4, h - PAD - FOOT - 2
         self.title_y = PAD + HEAD / 2 + 2
         self.title_x = left + 4
         self.clock_right = right
+        self.pinned = first
+
+        # footer: STEP  [<] [ ids ] [>]
+        self.foot_y = h - PAD - HEAD / 2 - 2
+        fy0, fy1 = self.foot_y - BTN_H / 2, self.foot_y + BTN_H / 2
+        x = self.title_x + text_w(STEP_LABEL) + 14
+        foot = {}
+        for name, wd in (('prev', BTN_H), ('step', step_field_w(step_text)), ('next', BTN_H)):
+            foot[name] = (x, fy0, x + wd, fy1)
+            x += wd + 2
 
         # header: title, then the buttons
         by0, by1 = self.title_y - BTN_H / 2, self.title_y + BTN_H / 2
@@ -222,6 +247,7 @@ class Layout:
                 x += 14
             self.buttons[name] = (x, by0, x + wd, by1)
             x += wd + (2 if name in ('slower', 'speed') else 8)
+        self.buttons.update(foot)
 
         self.titles = []                                # (column, x0, y0, x1, y1)
         self.cells = []
@@ -261,9 +287,16 @@ class Layout:
         self.n = n
 
     def _first(self, n, current):
-        if n <= self.visible or current is None or current < 0:
+        if n <= self.visible:
+            return 0
+        if self.pinned is not None:
+            return min(max(int(self.pinned), 0), n - self.visible)
+        if current is None or current < 0:
             return 0
         return min(max(current - int(self.visible * CURRENT_AT), 0), n - self.visible)
+
+    def shows(self, k):
+        return self.first <= k < self.first + self.visible
 
     def key(self):
         return (self.w, self.h, self.flow, self.first, self.visible, self.n,
@@ -382,7 +415,23 @@ def paint_buttons(img, lay, playing):
     rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=FRAME, bw=1, alpha=0.5)
 
 
-def paint(lay, items, current, playing):
+def paint_steps(img, lay, editing):
+    """The step selector: < and > as the speed's - and +, the ids between."""
+    b = lay.buttons
+    for name in ('prev', 'next'):
+        x0, y0, x1, y1 = b[name]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        rrect(img, x0, y0, x1, y1, 9, fill=CELL, border=FRAME, bw=1.5, alpha=0.8)
+        triangle(img, cx - 5, cy, 11, FRAME, left=(name == 'prev'))
+    x0, y0, x1, y1 = b['step']
+    if editing:
+        rrect(img, x0, y0, x1, y1, 4, border=ACCENT, bw=5, alpha=0.2)
+        rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=ACCENT, bw=2)
+    else:
+        rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=FRAME, bw=1, alpha=0.5)
+
+
+def paint(lay, items, current, playing, editing=False):
     """The image for a layout: float32 RGBA, rows top-down. `current`: the
     current step number, or a set of them (steps at the same time)."""
     current = _current(current)
@@ -392,6 +441,7 @@ def paint(lay, items, current, playing):
     rrect(img, *lay.frame, 14, border=FRAME, bw=2.0, alpha=0.9)
     rrect(img, *lay.frame, 14, border=FRAME, bw=6.0, alpha=0.12)        # glow
     paint_buttons(img, lay, playing)
+    paint_steps(img, lay, editing)
 
     for i, cells in enumerate(lay.cells):
         k = lay.first + i
@@ -433,7 +483,7 @@ def paint(lay, items, current, playing):
 
 
 def labels(lay, items, current, t, value, title, duration, speed, events=None,
-           values=None):
+           values=None, step_text='', editing=False):
     """{colour: [(x, baseline y from the top, text)]} -- one list per Text TOP.
     `current`: a step number or a set of them; `value`: the current steps'
     value now -- one text for all, or {step: text}. events / values:
@@ -460,6 +510,11 @@ def labels(lay, items, current, t, value, title, duration, speed, events=None,
     if lay.clock_right - text_w(text) < after:                  # no room: the time alone
         text = clock(t)
     put('accent', max(after, lay.clock_right - text_w(text)), lay.title_y, text)
+
+    put('accent', lay.title_x, lay.foot_y, STEP_LABEL)
+    x0, _, x1, _ = lay.buttons['step']
+    centred('bright' if editing else 'accent', x0, x1, lay.foot_y,
+            fit(step_text, x1 - x0 - 14))
 
     names = {name: label for name, label, _ in COLUMNS}
     for name, x0, y0, x1, y1 in lay.titles:
@@ -490,10 +545,45 @@ def labels(lay, items, current, t, value, title, duration, speed, events=None,
     return out
 
 
+# --- keys ---------------------------------------------------------------------------------
+
+_KEY_ALIASES = {'bs': 'backspace', 'esc': 'escape', 'return': 'enter', 'del': 'delete',
+                'numpadenter': 'enter', ' ': 'space'}
+
+
+def key_event(args):
+    """A Keyboard In DAT's onKey arguments -> (name, shift, down). TD 2025
+    passes one keyInfo namedtuple, earlier versions the fields one by one
+    (key, character, alt, lAlt, rAlt, ctrl, lCtrl, rCtrl, shift, lShift,
+    rShift, state, ...)."""
+    if len(args) == 1 and hasattr(args[0], 'key'):
+        info = args[0]
+        key, char, web = (getattr(info, 'key', ''), getattr(info, 'character', ''),
+                          getattr(info, 'webCode', ''))
+        shift, down = bool(getattr(info, 'shift', False)), bool(getattr(info, 'state', False))
+    else:
+        key = args[0] if args else ''
+        char = args[1] if len(args) > 1 else ''
+        web = ''
+        shift = bool(args[8]) if len(args) > 8 else False
+        down = bool(args[11]) if len(args) > 11 else False
+    name = str(key or '').strip().lower() or str(char or '').lower()
+    web, char = str(web or '').lower(), str(char or '')
+    if len(char) == 1 and char.isdigit():
+        name = char
+    elif (web.startswith('digit') or web.startswith('numpad')) and web[-1:].isdigit():
+        name = web[-1]
+    elif name.startswith('numpad') and name[-1:].isdigit():
+        name = name[-1]
+    return _KEY_ALIASES.get(name, name), shift, down
+
+
 # --- what the machine holds ----------------------------------------------------------------
 
 class Tracker:
-    """Keeps the last picture, labels and layout; update() says what changed."""
+    """Keeps the last picture, labels and layout; update() says what changed.
+    Also the view's own state: the scroll pinned by a selected step or the
+    wheel, and the step field being typed in."""
 
     def __init__(self):
         self.items, self.rows = [], None
@@ -501,6 +591,112 @@ class Tracker:
         self.image = None
         self.text = {}
         self.layout = None
+        self.current = frozenset()
+        self.pin = None             # {'mode': 'select' | 'wheel', 'first': k, ...}
+        self.editing = None         # the text typed in the step field, or None
+
+    # -- the steps --
+
+    def group_top(self, k):
+        """The first step at step k's time -- where a selected group starts."""
+        t = self.items[k].time
+        if t is None:
+            return k
+        return next(j for j, s in enumerate(self.items)
+                    if s.time is not None and abs(s.time - t) <= 1e-9)
+
+    def neighbour(self, t, d):
+        """The step to go to from playhead t: d > 0 the first after it, d < 0
+        the last before it (playing on from a step, that step itself). -> k
+        (the first of its group) or None."""
+        times = sorted({s.time for s in self.items if s.time is not None})
+        if d > 0:
+            hit = [x for x in times if x > t + NEXT_EPS]
+            at = hit[0] if hit else None
+        else:
+            hit = [x for x in times if x < t - PREV_EPS]
+            at = hit[-1] if hit else (times[0] if times else None)
+        if at is None:
+            return None
+        return next(k for k, s in enumerate(self.items)
+                    if s.time is not None and abs(s.time - at) <= 1e-9)
+
+    def step_for_index(self, n):
+        """The step whose cue index is n -- or the next index above n that is a
+        step with a time; past the last, the last; below the first, the first."""
+        timed = sorted((s.index, k) for k, s in enumerate(self.items) if s.time is not None)
+        if not timed:
+            return None
+        for index, k in timed:
+            if index >= n:
+                return k
+        return timed[-1][1]
+
+    def step_text(self):
+        if self.editing is not None:
+            return self.editing + '_'
+        ids = [str(self.items[k].index) for k in sorted(self.current)
+               if k < len(self.items)]
+        return ' | '.join(ids) if ids else '-'
+
+    # -- scrolling --
+
+    def pin_to(self, k):
+        """Scroll step k (its group) to the top, and keep it there while the
+        playhead stays in view."""
+        self.pin = {'mode': 'select', 'first': self.group_top(k), 'target': k,
+                    'seen': False, 'grace': PIN_GRACE, 'cur': None}
+
+    def scroll_by(self, rows):
+        """The wheel: scroll by rows, until the next step starts."""
+        lay = self.layout
+        base = lay.first if lay is not None else 0
+        top = max(0, len(self.items) - (lay.visible if lay is not None else 1))
+        self.pin = {'mode': 'wheel', 'first': min(max(base + rows, 0), top),
+                    'cur': self.current}
+
+    def _pinned(self, current):
+        """The pinned first step, or None (auto) -- releasing the pin when its time is up."""
+        pin = self.pin
+        if pin is None:
+            return None
+        if pin['mode'] == 'wheel':
+            if current != pin['cur']:
+                self.pin = None
+                return None
+            return pin['first']
+        if not pin['seen']:                     # the selected step on its way
+            pin['grace'] -= 1
+            if pin['target'] in current or pin['grace'] <= 0:
+                pin['seen'], pin['cur'] = True, current
+        return pin['first']             # released in update(), once out of view
+
+    # -- the step field --
+
+    def edit_start(self):
+        self.editing = ''
+
+    def edit_cancel(self):
+        self.editing = None
+
+    def edit_key(self, name):
+        """A key while typing in the step field -> the index typed (Enter), or
+        None. Digits, Backspace, Enter, Escape; anything else is ignored."""
+        if self.editing is None:
+            return None
+        if len(name) == 1 and name.isdigit():
+            if len(self.editing) < 6:
+                self.editing += name
+        elif name == 'backspace':
+            self.editing = self.editing[:-1]
+        elif name == 'escape':
+            self.editing = None
+        elif name == 'enter':
+            text, self.editing = self.editing, None
+            return int(text) if text else None
+        return None
+
+    # -- every frame --
 
     def update(self, core, rows, current_rows, t, values_now, flow, w, h, title, duration,
                playing, speed=1.0, show='current', expand='never', timeline=None):
@@ -510,6 +706,7 @@ class Tracker:
         text, in the same order (or one text for all)."""
         if rows is not self.rows:
             self.rows, self.items = rows, steps(core, rows)
+            self.pin = None
         if current_rows is None:
             current_rows = []
         elif not isinstance(current_rows, (list, tuple)):
@@ -518,14 +715,23 @@ class Tracker:
             values_now = [values_now] * len(current_rows)
         place = {id(s.row): k for k, s in enumerate(self.items)}
         now = {place[id(r)]: v for r, v in zip(current_rows, values_now) if id(r) in place}
-        current = frozenset(now)
-        lay = self.layout = Layout(len(self.items), min(current) if current else None,
-                                   flow, int(w), int(h), title)
-        scene = (lay.key(), id(self.items), current, bool(playing))
+        current = self.current = frozenset(now)
+        step_text = self.step_text()
+        top = min(current) if current else None
+        args = (len(self.items), top, flow, int(w), int(h), title, step_text)
+        lay = Layout(*args, first=self._pinned(current))
+        pin = self.pin
+        if pin is not None and pin['mode'] == 'select' and pin['seen'] and current \
+                and current != pin['cur'] and not any(lay.shows(k) for k in current):
+            self.pin = None                     # played on past the view: follow again
+            lay = Layout(*args)
+        self.layout = lay
+        editing = self.editing is not None
+        scene = (lay.key(), id(self.items), current, bool(playing), editing)
         drawn = scene != self.scene
         if drawn:
             self.scene = scene
-            self.image = paint(lay, self.items, current, playing)
+            self.image = paint(lay, self.items, current, playing, editing)
         events, values = {}, {}
         for i in range(len(lay.cells)):
             k = lay.first + i
@@ -534,7 +740,7 @@ class Tracker:
             if when != 'current' and shows(show, when):
                 values[k] = step_value(core, timeline, self.items, k, when)
         text = labels(lay, self.items, current, t, now, title, duration, speed,
-                      events, values)
+                      events, values, step_text, editing)
         changed = {k: v for k, v in text.items() if self.text.get(k) != v}
         self.text = text
         return drawn, changed

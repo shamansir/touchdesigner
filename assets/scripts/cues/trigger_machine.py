@@ -29,7 +29,8 @@ TRACKER_SIZE = (960, 540)
 
 BASELINE_KEY = 'cues_baseline'
 ARM_FRAMES = 30          # frames a Start / Next waits for the clock to arrive
-MAX_DT = 0.5             # a longer frame (a hitch, a pause) advances the internal clock this much
+MEDIA_NUDGE = 0.001      # a step selected on a media clock: cue just past it, not before
+MAX_DT = 0.5            # a longer frame (a hitch, a pause) advances the internal clock this much
 _MAP = re.compile(r'^Map(\d+)(id|address)$', re.I)
 _MISSING = object()
 
@@ -231,6 +232,8 @@ class Machine:
         self.tracker_failed = ''
         self.buttons = (False, False)  # the tracker panel's left / right button last frame
         self.shift = False
+        self.wheel = 0.0         # the tracker panel's wheel last frame
+        self.now_t = 0.0         # the clock at the last tick
 
     # -- panel ---------------------------------------------------------------
 
@@ -640,7 +643,7 @@ class Machine:
                 except Exception as e:
                     self.warn(('pulse',) + r.key, f'cannot pulse {r.address}: {e}')
             self._callback('onEvent', r)
-        self.prev = t
+        self.prev = self.now_t = t
         st = self._show(t, len(fired))
         self._show_tracker(t, st)
         self.position_out(t)
@@ -807,17 +810,28 @@ class Machine:
         if (left and not was_left) or (right and not was_right):
             x, y = val('u') * w, (1.0 - val('v')) * h
             self.click(x, y, select=(right and not was_right) or self.shift)
+        wheel = val('wheel')
+        if wheel != self.wheel and wheel != 0 and self.tracker is not None:
+            rows = self.comp.op('tracker_view').module.WHEEL_ROWS
+            self.tracker.scroll_by(-rows if wheel > self.wheel else rows)
+        self.wheel = wheel
 
     def click(self, x, y, select=False):
         """A click on the tracker: a button, or a step -- jump there and play
         on; with Shift (or the right button) select it in the Anchor Editor."""
         hit = self.tracker.hit(x, y) if self.tracker is not None else None
+        if self.tracker is not None and hit != ('button', 'step'):
+            self.tracker.edit_cancel()              # a click elsewhere: typing ends
         if hit is None:
             return
         kind, what = hit
         if kind == 'button':
             mod = self.comp.op('tracker_view').module
-            if what == 'play':
+            if what in ('prev', 'next'):
+                self.step_by(1 if what == 'next' else -1)
+            elif what == 'step':
+                self.tracker.edit_start()
+            elif what == 'play':
                 self.toggle_play()
             elif what == 'stop':
                 self.stop()
@@ -831,6 +845,30 @@ class Machine:
             self.select_in_editors(what.index)
         elif what.time is not None:
             self.jump(what.time)
+
+    # -- the step selector --
+
+    def step_by(self, d):
+        """Prev (d < 0) / Next (d > 0) in the tracker: the step before / after
+        the playhead (Prev while playing on from a step: that step first)."""
+        if self.tracker is None:
+            return
+        k = self.tracker.neighbour(self.now_t, d)
+        if k is not None:
+            self.go_step(k)
+
+    def go_step(self, k):
+        """Move the playhead to step k and scroll it to the top. Playing: play
+        on from it, firing what is at it; paused: stay paused there."""
+        s = self.tracker.items[k] if self.tracker is not None and k is not None else None
+        if s is None or s.time is None:
+            return
+        t = s.time + (MEDIA_NUDGE if self.mode() == 'media' else 0.0)
+        if self.playing() and self.mode() != 'chop':
+            self.jump(t)
+        else:
+            self.seek(t)
+        self.tracker.pin_to(k)
 
     def editors(self):
         """Anchor Editors near this machine whose Machine is this one."""
@@ -859,16 +897,17 @@ class Machine:
                 print(f'{self.comp.path}: could not select in {e.path}: {ex}')
 
     def on_key(self, args):
-        info = args[0] if len(args) == 1 and hasattr(args[0], 'key') else None
-        if info is not None:
-            key, shift, down = (str(getattr(info, 'key', '')).lower(),
-                                bool(getattr(info, 'shift', False)),
-                                bool(getattr(info, 'state', False)))
-        else:
-            key = str(args[0]).lower() if args else ''
-            shift = bool(args[8]) if len(args) > 8 else False
-            down = bool(args[11]) if len(args) > 11 else False
+        """Shift for clicks; while the step field is being typed in, its keys
+        (digits, Backspace, Enter: go there, Escape)."""
+        view = self.comp.op('tracker_view')
+        if view is None:
+            return
+        key, shift, down = view.module.key_event(args)
         self.shift = down if 'shift' in key else shift
+        if down and self.tracker is not None and self.tracker.editing is not None:
+            n = self.tracker.edit_key(key)
+            if n is not None:
+                self.go_step(self.tracker.step_for_index(n))
 
     def cook_tracker(self, script_op):
         img = self.tracker.image if self.tracker is not None else None
