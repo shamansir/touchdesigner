@@ -204,6 +204,13 @@ class TestAnchors(unittest.TestCase):
         self.assertEqual([a.seconds for a in anchors], [0.0, 2.5, 5.0, None])
         self.assertTrue(anchors[2].relative)
 
+    def test_comments_labels_and_plus(self):
+        rows = [['time', 'event'], ['', '__ note'], ['', '_intro'], ['2', 'a/b/1'],
+                ['+', 'c/d/2'], ['5', '__ timed note'], ['+', 'e/f/3']]
+        anchors, _, _ = ae.read_anchors(core, rows, 10.0)
+        self.assertEqual([(a.index, a.seconds) for a in anchors], [(2, 2.0), (3, 2.0), (5, 5.0)])
+        self.assertEqual([a.row for a in anchors], [3, 4, 6])
+
     def test_hues_differ(self):
         hues = [ae.hue_of(i) for i in range(8)]
         gaps = [abs(a - b) for i, a in enumerate(hues) for b in hues[i + 1:]]

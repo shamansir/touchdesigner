@@ -120,6 +120,58 @@ class Tables(unittest.TestCase):
         h = c.read_cues(table(('time', 'ease', 'event'), ('1', '', 'x')))
         self.assertEqual((h[0].time, h[0].event, h[0].index), ('1', 'x', 0))
 
+    def test_comment_and_label_rows(self):
+        cues = c.read_cues(table(('time', 'event'),
+                                 ('', '__ a comment'),
+                                 ('', '_intro'),
+                                 ('1', 'level1/opacity/0.5'),
+                                 ('2', '__ timed comment'),
+                                 ('', '_verse'), ('', '_ part 2'),
+                                 ('3', 'comp1/operand/add'),
+                                 ('4', 'level1/opacity/1'),
+                                 ('', '_left over')))
+        self.assertEqual([q.index for q in cues], [2, 6, 7])          # indexes kept
+        self.assertEqual([q.label for q in cues], ['intro', 'verse · part 2', ''])
+
+    def test_plus_takes_the_time_above(self):
+        cues = c.read_cues(table(('time', 'event'),
+                                 ('+', 'level1/opacity/0'),           # nothing above: bad
+                                 ('0:36', 'level1/opacity/0.5'),
+                                 ('+', 'comp1/operand/add'),
+                                 ('+', 'movie1/cuepulse'),
+                                 ('25%', '__ a comment with a time'),
+                                 ('+', 'level1/opacity/1'),
+                                 ('50%', '_a label with a time'),
+                                 ('', '_another'),
+                                 ('+', 'comp1/operand/over')))
+        self.assertEqual([q.time for q in cues], ['+', '0:36', '0:36', '0:36', '25%', '50%'])
+        self.assertEqual([q.follows for q in cues], [True, False, True, True, True, True])
+        rows, tl = build(table(*[(q.time, q.event) for q in cues]), duration=100)
+        self.assertEqual(rows[0].status, c.BAD_TIME)
+        self.assertEqual([e.cue.index for e in tl.current_group(36)], [1, 2, 3])
+
+    def test_an_id_with_several_paths(self):
+        m = c.read_mapping(table(('id', 'address'), ('drums', 'level1/opacity/1'),
+                                 ('drums', 'comp1/operand/add'),
+                                 ('fx', 'level1/opacity/0 | movie1/cuepulse')))
+        self.assertEqual(m['drums'], ['level1/opacity/1', 'comp1/operand/add'])
+        self.assertEqual(m['fx'], ['level1/opacity/0', 'movie1/cuepulse'])
+        rows, tl = build(table(('2', '#drums', 'linear', '1'), ('5', '#fx'),
+                               ('6', '#solo')),
+                         dict(m, solo=['level1/nope/1', 'switch1/index/drums'][:1]))
+        self.assertEqual([(r.cue.index, r.part, r.name) for r in rows],
+                         [(0, 1, '#drums-001'), (0, 2, '#drums-002'),
+                          (1, 1, '#fx-001'), (1, 2, '#fx-002'), (2, 0, '#solo')])
+        self.assertEqual(rows[0].ease_name, 'linear')
+        self.assertEqual(rows[1].note, c.EASE_IGNORED)                # a menu: per path
+        self.assertEqual(rows[4].status, c.NO_PAR)                    # one path, broken
+        self.assertEqual(len(tl.current_group(2.5)), 2)               # both run together
+        self.assertAlmostEqual(tl.value_at(('level1', 'opacity'), 2.5), 1.0)
+
+    def test_panel_paths_replace_the_tables(self):
+        m = c.read_mapping(table(('a', 'x/y/1'), ('a', 'x/y/2')), [('#a', 'x/y/9'), ('a', 'x/y/8')])
+        self.assertEqual(m['a'], ['x/y/9', 'x/y/8'])
+
     def test_blank_and_comment_rows_skipped(self):
         cues = c.read_cues(table(('1', 'x'), ('', ''), ('# note', ''), ('2', 'y')))
         self.assertEqual([q.index for q in cues], [0, 3])
@@ -127,7 +179,7 @@ class Tables(unittest.TestCase):
     def test_mapping_panel_wins(self):
         m = c.read_mapping(table(('id', 'address'), ('a', 'x/y/1'), ('b', 'x/y/2')),
                            [('a', 'x/y/9')])
-        self.assertEqual(m, {'a': 'x/y/9', 'b': 'x/y/2'})
+        self.assertEqual(m, {'a': ['x/y/9'], 'b': ['x/y/2']})
 
 
 class Addresses(unittest.TestCase):
@@ -198,7 +250,7 @@ class Resolve(unittest.TestCase):
     def test_mapping_ids_with_or_without_hash(self):
         m = c.read_mapping(table(('#a', 'x/y/1'), ('b', 'x/y/2'), ('# a note', '')),
                            [('#c', 'x/y/3')])
-        self.assertEqual(m, {'a': 'x/y/1', 'b': 'x/y/2', 'c': 'x/y/3'})
+        self.assertEqual(m, {'a': ['x/y/1'], 'b': ['x/y/2'], 'c': ['x/y/3']})
 
     def test_hash_event_first_column_is_not_a_comment(self):
         cues = c.read_cues(table(('event', 'time'), ('#intro', '0'), ('x/y/1', '# off')))

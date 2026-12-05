@@ -50,6 +50,11 @@ COLUMNS = (('index', '#', 52), ('time', 'TIME', 112), ('event', 'EVENT', None),
 H_HEAD_W = 80           # horizontal flow: the column of titles
 H_COL_W = 196           # horizontal flow: one step
 CURRENT_AT = 1 / 3      # where the current step is kept when the steps scroll
+LABEL_FONT = 9          # labels ('_text' rows): a smaller Text TOP
+LABEL_CHAR_W = CHAR_W * LABEL_FONT / FONT
+LABEL_BASELINE = BASELINE * LABEL_FONT / FONT
+LABEL_H = 15            # a label's chip, centred on the gap above its step's event cell
+LABEL_PAD = 6
 FOOT = 46               # step selector strip
 STEP_W = (78, 320)      # the step field: min, max width
 WHEEL_ROWS = 3          # steps scrolled per wheel notch
@@ -65,7 +70,8 @@ CELL = (0.035, 0.075, 0.095)
 FRAME = (0.25, 0.8, 0.88)
 BAD = (0.95, 0.28, 0.28)
 TEXT_COLORS = {'bright': (0.9, 0.97, 1.0), 'dim': (0.36, 0.45, 0.5),
-               'dark': (0.03, 0.05, 0.06), 'accent': (1.0, 0.84, 0.12)}
+               'dark': (0.03, 0.05, 0.06), 'accent': (1.0, 0.84, 0.12),
+               'label': (0.03, 0.05, 0.06)}      # small: LABEL_FONT
 ACCENT = TEXT_COLORS['accent']
 DARK = TEXT_COLORS['dark']
 
@@ -115,11 +121,13 @@ def fit(text, px):
 # --- steps -----------------------------------------------------------------------------
 
 class Step:
-    __slots__ = ('row', 'index', 'time', 'event', 'ok', 'ease')
+    __slots__ = ('row', 'index', 'time', 'event', 'ok', 'ease', 'label')
 
     def __init__(self, row, ease):
         self.row, self.index, self.time = row, row.cue.index, row.time
-        self.event, self.ok, self.ease = row.cue.event, row.ok, ease
+        self.event, self.ok, self.ease = getattr(row, 'name', row.cue.event), row.ok, ease
+        # the label rows above it -- on the first path of an id with several
+        self.label = getattr(row.cue, 'label', '') if getattr(row, 'part', 0) <= 1 else ''
 
 
 def steps(core, rows):
@@ -464,6 +472,33 @@ def paint_steps(img, lay, editing=None):
         rrect(img, x0, y0, x1, y1, 9, fill=CELL, border=ACCENT, bw=2)
 
 
+def label_chip(cells, text):
+    """(rect, text fitted) of a step's label: right side of its event cell,
+    centred on the gap above it -- over the grid, which does not move."""
+    x0, y0, x1, _ = cells['event']
+    room = (x1 - x0) * 0.7
+    n = max(1, min(len(text), int((room - 2 * LABEL_PAD) // LABEL_CHAR_W)))
+    if n < len(text):
+        text = text[:max(1, n - 1)] + '~'
+    w = len(text) * LABEL_CHAR_W + 2 * LABEL_PAD
+    cy = y0 - GAP / 2
+    return (x1 - 8 - w, cy - LABEL_H / 2, x1 - 8, cy + LABEL_H / 2), text
+
+
+def paint_labels(img, lay, items, current):
+    """Label chips: the step's colour, dark text (the cells, inverted)."""
+    for i, cells in enumerate(lay.cells):
+        k = lay.first + i
+        s = items[k]
+        if not getattr(s, 'label', ''):
+            continue
+        (x0, y0, x1, y1), _ = label_chip(cells, s.label)
+        col = anchor_rgb(s.index)
+        if _when(items, k, current) == 'past':
+            col = tuple(c * 0.5 for c in col)
+        rrect(img, x0, y0, x1, y1, LABEL_H / 2, fill=col, border=BG, bw=1.5)
+
+
 def paint_section(img, lay, items):
     """A bar beside the steps inside the section (Fix .. Till)."""
     sec = lay.foot['section']
@@ -517,6 +552,8 @@ def paint(lay, items, current, playing, editing=None):
             x0, y0, x1, y1 = cells['event']
             ease_icon(img, s.ease, x1 - EASE_W - 6, y0 + 8, x1 - 6, y1 - 8,
                       DARK if is_cur else tuple(c * (0.45 if passed else 1.0) for c in col))
+
+    paint_labels(img, lay, items, current)                       # over the cells
 
     if lay.n > lay.visible:                                      # scrollbar
         x0, y0, x1, y1 = lay.track
@@ -599,6 +636,11 @@ def labels(lay, items, current, t, value, title, duration, speed, events=None,
                 centred(cls, x0 + 20, x1, cy, text)
             else:
                 centred(cls, x0, x1, cy, fit(texts[name], x1 - x0 - 10))
+    for i, cells in enumerate(lay.cells):                       # label chips, small font
+        s = items[lay.first + i]
+        if getattr(s, 'label', ''):
+            (x0, y0, x1, y1), text = label_chip(cells, s.label)
+            out['label'].append((x0 + LABEL_PAD, (y0 + y1) / 2 + LABEL_BASELINE, text))
     return out
 
 
@@ -752,8 +794,10 @@ class Tracker:
     def step_text(self, plain=False):
         if self.editing is not None and not plain and self.edit_field == 'step':
             return self.editing + '_'
-        ids = [str(self.items[k].index) for k in sorted(self.current)
-               if k < len(self.items)]
+        ids = []
+        for k in sorted(self.current):              # the paths of one id: its index once
+            if k < len(self.items) and str(self.items[k].index) not in ids:
+                ids.append(str(self.items[k].index))
         return ' | '.join(ids) if ids else '-'
 
     # -- scrolling --

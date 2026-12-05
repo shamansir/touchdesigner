@@ -321,6 +321,51 @@ class TestStepSelector(unittest.TestCase):
                          (True, True))
 
 
+class TestTableSyntax(unittest.TestCase):
+    ROWS = [('time', 'event'),
+            ('__', '__ a comment: no step'),
+            ('0', 'level/opacity/0.5'),
+            ('', '_drop'),
+            ('2', 'switch/index/b'),
+            ('+', 'comp/operand/add'),
+            ('4', '#both')]
+
+    def make(self, rows, **pars):
+        comp, world, m = scene(rows, **pars)
+        comp._children['tracker_view'] = Module()
+        for name in tm.TRACKER_TEXT:
+            comp._children[f'tracker_{name}'] = Table(f'tracker_{name}')
+        Run(m).frames(1)
+        return comp, m
+
+    def test_labels_over_the_grid(self):
+        comp, m = self.make(self.ROWS, Map0id='both', Map0address='level/opacity/1')
+        plain, m0 = self.make([r for r in self.ROWS if not r[1].startswith('_')],
+                              Map0id='both', Map0address='level/opacity/1')
+        self.assertEqual(m.tracker.layout.cells, m0.tracker.layout.cells)   # no shift
+        self.assertEqual([s.index for s in m.tracker.items], [1, 3, 4, 5])
+        self.assertEqual(texts(comp, 'label'), ['drop'])
+        x, y, _ = comp.op('tracker_label').data[1]
+        cell = m.tracker.layout.cells[1]['event']                  # step 3, under the label
+        y = 540 - float(y)                                         # back to top-down
+        self.assertTrue(cell[0] < float(x) < cell[2])
+        self.assertTrue(cell[1] - tv.GAP - 8 < y < cell[1] + 8)    # on the gap above it
+
+    def test_plus_runs_with_the_step_above(self):
+        comp, m = self.make(self.ROWS, Map0id='both', Map0address='level/opacity/1')
+        m.start()
+        Run(m).until(2.5)
+        self.assertEqual(m.tracker.current, frozenset({1, 2}))
+        self.assertIn('comp/operand/add', texts(comp, 'dark'))
+
+    def test_several_paths_show_as_numbered_ids(self):
+        comp, m = self.make(self.ROWS, Map0id='both',
+                            Map0address='level/opacity/1 | comp/operand/multiply')
+        names = [s.event for s in m.tracker.items]
+        self.assertEqual(names[-2:], ['#both-001', '#both-002'])
+        self.assertEqual([s.index for s in m.tracker.items][-2:], [5, 5])
+
+
 class TestSection(unittest.TestCase):
     """CUES: 0 level, 1 pulse, 2 switch, 3 #mystery (no event), 4 level eased; 10 s."""
 

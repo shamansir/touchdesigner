@@ -20,11 +20,11 @@ import traceback
 STATUS_CHANNELS = ('index', 'value', 'progress', 'ease', 'time', 'duration',
                    'fired', 'playing', 'position', 'count')
 RESOLVED_HEADER = ('index', 'time', 'seconds', 'event', 'id', 'address', 'status',
-                   'note', 'ease', 'ease_s')
+                   'note', 'ease', 'ease_s', 'part')
 CURRENT_HEADER = ('index', 'event', 'id', 'address', 'at', 'time', 'elapsed', 'value')
 LIVE_COLUMNS = 5        # from `time` on, rewritten every frame
 
-TRACKER_TEXT = ('bright', 'dim', 'dark', 'accent')     # tracker_<colour> DAT -> _top TOP
+TRACKER_TEXT = ('bright', 'dim', 'dark', 'accent', 'label')   # tracker_<colour> DAT -> _top TOP
 TRACKER_SIZE = (960, 540)
 
 BASELINE_KEY = 'cues_baseline'
@@ -813,7 +813,7 @@ class Machine:
             if not group:
                 cur.appendRow([-1, '', '', '', ''] + blank)
             for row in group:
-                cur.appendRow([row.cue.index, row.cue.event, row.id, row.address,
+                cur.appendRow([row.cue.index, row.name, row.id, row.address,
                                _secs(row.time)] + blank)
         for n, row in enumerate(group or (None,), start=1):
             live = [_secs(t)]
@@ -1039,9 +1039,10 @@ class Machine:
         d.appendRow(RESOLVED_HEADER)
         for r in self.rows:
             q = r.cue
-            d.appendRow([q.index, q.time, '' if r.time is None else f'{r.time:g}', q.event,
+            d.appendRow([q.index, q.time, '' if r.time is None else f'{r.time:g}', r.name,
                          r.id, r.address, r.status, r.note, q.ease,
-                         f'{r.ease_len:g}' if r.ease is not None else q.ease_duration])
+                         f'{r.ease_len:g}' if r.ease is not None else q.ease_duration,
+                         r.part or ''])
 
     # -- callbacks ---------------------------------------------------------------
 
@@ -1183,6 +1184,9 @@ CALLBACKS_TEMPLATE = '''\
 # machine  the Trigger Machine COMP
 # row      a cue row, resolved:
 #            row.cue.event  the event as written ('#id' or an address)
+#            row.name       as shown: the event, or '#id-001', '#id-002', ... for
+#                           an id with several paths (one row each; row.part 1, 2, ...)
+#            row.cue.label  the label rows just above it ('_intro' -> 'intro')
 #            row.time       seconds;  row.status  'ok', 'unknown id', ...
 #            row.id, row.address, row.target (.op, .par, .value) when ok
 #

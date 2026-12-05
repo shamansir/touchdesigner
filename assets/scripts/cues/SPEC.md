@@ -27,16 +27,33 @@ Code: `assets/scripts/cues/`. Exported components: `components/cues/`.
 | 1:30 | comp1/operand/multiply | | |
 | 75% | level1/opacity/0 | easeInOutCubic | 2 |
 | 80% | #fade | linear | |
+| + | level1/opacity/1 | | |
+| | __ a comment | | |
+| | _outro | | |
+| 1:50 | #outro | | |
 
 A header row (naming `time` and `event`, any order) is optional; without one
-the columns are in this order. A row whose time starts with `#` is a comment. Usually a
-Table DAT synced to a `.tsv` file (Sync to File is two-way), one per media file.
+the columns are in this order. Usually a Table DAT synced to a `.tsv` file
+(Sync to File is two-way), one per media file.
+
+Rows that are not events — all keep their index, so the events' indexes never
+shift:
+- **comment**: the event starts with `__` (or, older, the time starts with `#`).
+- **label**: the event starts with `_` — `_outro` labels the next event row
+  (several labels in a row are joined with ` · `). The tracker shows it as a
+  small chip (font 9, the step's colour, dark text) on the right of that step's
+  event cell, centred on the gap above it — over the grid, which does not move.
+  The Anchor Editor skips both.
 
 **time**
 - `12.48` or `12.48s` — absolute seconds; stays put when the duration changes,
   even past the end.
 - `1:30`, `1:02:03.5` — the same, as `m:ss` / `h:mm:ss`.
 - `75%` — relative to the duration; moves proportionally when it changes.
+- `+` — the same time as the nearest row above that has one, whatever that row
+  is (an event, a comment, a label), so a time isn't repeated for events that
+  run together. Nothing above: `bad time`. In the Anchor Editor such an anchor
+  sits on that time; dragging it writes its own time in place of the `+`.
 
 **event** — `#id`, looked up in the mapping; anything else is an address. A
 bare word that happens to be a mapped id gets `bad address` with the hint
@@ -54,6 +71,14 @@ the duration with no ease length jumps.
 Machine (a sequence parameter). Ids there may be written with or without the
 `#`; rows without an address are ignored (so they can be notes). The panel wins over the DAT for the same ID, so a
 shared `.tsv` can be overridden per instance.
+
+**Several paths for one id**: give the id on several rows (or blocks), or
+write `a | b` in one address cell. An event `#drums` then becomes one row per
+path — `#drums-001`, `#drums-002`, … (`part` 1, 2, … in `resolved`; `row.name`,
+`row.part` in callbacks) — all at its time and its cue index, so they run and
+highlight together. Each path resolves on its own (its own value, status,
+note; the ease applies to each); one that fails doesn't stop the others. The
+panel's paths for an id replace the table's.
 
 ## Addresses
 
@@ -191,7 +216,7 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 | | |
 |---|---|
 | inputs | 0 cue table DAT · 1 mapping DAT · 2 clock CHOP |
-| outputs | 0 status CHOP · 1 `resolved` DAT (every row: time in seconds, id, address, status, note, ease) · 2 `current` DAT |
+| outputs | 0 status CHOP · 1 `resolved` DAT (every row — one per path for an id with several: time in seconds, event as shown, id, address, status, note, ease, part) · 2 `current` DAT |
 | Trigger page | Clock, Media (a path is read from the COMP's parent), Audio from Anchor Editor, Jump threshold, **Create Demo Scene**, Callbacks, Reload, Capture Baseline |
 | Create Demo Scene | `make_demo`: colours → `demo_switch` → `demo_level` → `demo_comp`, `demo_audio` (TD's sample music) → `demo_out`, and a `demo_cues` table, beside the machine. Input 0 free (or fed by `demo_cues`): connected, demo ids merged into the Mapping (others kept), Media / Clock / Duration set. Input 0 fed by anything else: the table is made beside the machine (`demo_cues1`… if taken), nothing connected or changed, the Textport says how to use it. `build_demo` = this + an Anchor Editor |
 | Play Controls page | Start, Stop, Next, Play, Speed, Loop, **Fix** / **Till** (the section, as cue indexes; −1: none), Duration (0 = auto), **Position** (0–1: written every frame while it is a plain value; set by hand, expression or export, it seeks). Older builds: these are made again here, values and expressions kept |

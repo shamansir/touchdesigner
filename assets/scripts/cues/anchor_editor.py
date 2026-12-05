@@ -406,9 +406,13 @@ def read_anchors(core, rows, duration):
         return cells[i] if i is not None and i < len(cells) else ''
 
     out = []
-    for n, cells in enumerate(body):
-        t = get(cells, TIME)
-        if not any(cells) or t.startswith('#'):
+    walk = getattr(core, 'walk_rows', None)
+    if walk is None:                                # an older core: rows as they are
+        walk = lambda c, b: ((n, cells, 'event', get(cells, TIME), get(cells, TIME))
+                             for n, cells in enumerate(b)
+                             if any(cells) and not get(cells, TIME).startswith('#'))
+    for n, cells, kind, t, raw in walk(cols, body):
+        if kind != 'event':                         # comments (__) and labels (_)
             continue
         try:
             parsed = core.parse_time(t)

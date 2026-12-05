@@ -143,54 +143,117 @@ def _columns(rows, default):
     return {n: i for i, n in enumerate(default)}, rows
 
 
+PLUS = '+'              # a time cell of just '+': the time of the row above that has one
+COMMENT_PREFIX = '__'   # an event starting with it: a comment row
+LABEL_PREFIX = '_'      # ... with one '_': a label for the next event
+
+
+def row_kind(event):
+    """'comment' (event starts with __), 'label' (with _) or 'event'."""
+    e = (event or '').strip()
+    if e.startswith(COMMENT_PREFIX):
+        return 'comment'
+    if e.startswith(LABEL_PREFIX):
+        return 'label'
+    return 'event'
+
+
+def walk_rows(cols, body):
+    """The rows of a cue table body that are not blank or old-style comments
+    (a time cell starting with '#'), as (n, cells, kind, time, raw time):
+    `time` with '+' replaced by the time of the nearest row above that has
+    one -- whatever that row is (comment, label, event) -- or kept '+' if none."""
+    def get(cells, name):
+        i = cols.get(name)
+        return cells[i] if i is not None and i < len(cells) else ''
+
+    last = ''
+    for n, cells in enumerate(body):
+        if not any(cells):
+            continue
+        raw = get(cells, 'time')
+        if raw.startswith('#'):
+            continue
+        if raw == PLUS:
+            t = last or PLUS
+        else:
+            t = raw
+            if raw:
+                last = raw
+        yield n, cells, row_kind(get(cells, 'event')), t, raw
+
+
 class Cue:
     """One row of the cue table, as written. `index` is its place in the table
-    below the header, from 0 -- blank and comment rows keep theirs, so fixing or
-    breaking one row never renumbers the others."""
-    __slots__ = ('index', 'time', 'event', 'ease', 'ease_duration')
+    below the header, from 0 -- blank, comment and label rows keep theirs, so
+    fixing or breaking one row never renumbers the others. `time` has a '+'
+    resolved (`follows` says so); `label`: the label rows just above it."""
+    __slots__ = ('index', 'time', 'event', 'ease', 'ease_duration', 'label', 'follows')
 
-    def __init__(self, index, time, event, ease='', ease_duration=''):
+    def __init__(self, index, time, event, ease='', ease_duration='', label='',
+                 follows=False):
         self.index, self.time, self.event = index, time, event
         self.ease, self.ease_duration = ease, ease_duration
+        self.label, self.follows = label, follows
 
     def __repr__(self):
         return f'Cue({self.index}, {self.time!r}, {self.event!r})'
 
 
 def read_cues(rows):
-    """Table rows (lists of cells, header optional) -> [Cue]. Blank rows and
-    comments -- a time cell starting with '#' -- are skipped (an event starting
-    with '#' is an id). Each Cue's `index` is its place below the header."""
+    """Table rows (lists of cells, header optional) -> [Cue]. Skipped: blank
+    rows, comments -- an event starting with '__', or a time starting with '#'
+    (an event starting with '#' is an id) -- and labels (an event starting
+    with '_'), which go to the next event as its `label`. A time of '+': the
+    time of the row above that has one. Each Cue's `index` is its place below
+    the header."""
     cols, body = _columns(rows, CUE_COLUMNS)
 
     def get(cells, name):
         i = cols.get(name)
         return cells[i] if i is not None and i < len(cells) else ''
 
-    cues = []
-    for n, cells in enumerate(body):
-        if not any(cells) or get(cells, 'time').startswith('#'):
+    cues, labels = [], []
+    for n, cells, kind, t, raw in walk_rows(cols, body):
+        event = get(cells, 'event')
+        if kind == 'comment':
             continue
-        cues.append(Cue(n, get(cells, 'time'), get(cells, 'event'),
-                        get(cells, 'ease'), get(cells, 'duration')))
+        if kind == 'label':
+            text = event.strip()[len(LABEL_PREFIX):].strip()
+            if text:
+                labels.append(text)
+            continue
+        cues.append(Cue(n, t, event, get(cells, 'ease'), get(cells, 'duration'),
+                        ' · '.join(labels), raw == PLUS))
+        labels = []
     return cues
 
 
+ADDRESS_SEP = '|'
+
+
+def _addresses(text):
+    return [a.strip() for a in str(text).split(ADDRESS_SEP) if a.strip()]
+
+
 def read_mapping(rows=(), panel=()):
-    """{id: address} from `id | address` rows (header optional) and panel
-    (id, address) pairs. The panel wins for the same id. An id may be written
-    with or without its '#'; rows without an address (notes) are ignored."""
+    """{id: [address, ...]} from `id | address` rows (header optional) and
+    panel (id, address) pairs. An id given several times, or an address cell
+    `a | b`, drives several paths at once. The panel wins for the same id
+    (its paths replace the table's). An id may be written with or without its
+    '#'; rows without an address (notes) are ignored."""
     cols, body = _columns(rows, ('id', 'address'))
-    out = {}
+    table, pane = {}, {}
     for cells in body:
         i, a = cols.get('id', 0), cols.get('address', 1)
         if len(cells) > max(i, a) and bare_id(cells[i]) and cells[a]:
-            out[bare_id(cells[i])] = cells[a]
+            table.setdefault(bare_id(cells[i]), []).extend(_addresses(cells[a]))
     for k, v in panel:
-        k, v = bare_id(k), str(v).strip()
-        if k and v:
-            out[k] = v
-    return out
+        k = bare_id(k)
+        if k and str(v).strip():
+            pane.setdefault(k, []).extend(_addresses(v))
+    table.update(pane)
+    return table
 
 
 def bare_id(text):
@@ -325,13 +388,22 @@ def resolve_address(address, root):
 class Row:
     """A cue after resolving: its status and, when ok, everything to apply it."""
     __slots__ = ('cue', 'status', 'note', 'id', 'address', 'time', 'target',
-                 'ease', 'ease_name', 'ease_len', 'from_value', 'order')
+                 'ease', 'ease_name', 'ease_len', 'from_value', 'order', 'part')
 
     def __init__(self, cue):
         self.cue, self.status, self.note = cue, OK, ''
         self.id, self.address, self.time, self.target = '', '', None, None
         self.ease, self.ease_name, self.ease_len = None, '', 0.0
         self.from_value, self.order = None, cue.index
+        self.part = 0               # an id with several paths: 1, 2, ... per path
+
+    @property
+    def name(self):
+        """The event as shown: as written, or `#id-001`, `#id-002`, ... for
+        each path of an id that has several."""
+        if self.part:
+            return f'{ID_PREFIX}{self.id}-{self.part:03d}'
+        return self.cue.event
 
     @property
     def ok(self):
@@ -346,51 +418,66 @@ class Row:
 
 
 def resolve(cues, mapping, root, duration):
-    """[Cue] -> [Row], one per cue, in table order. Every row is kept;
-    only rows with status ok take part in the Timeline."""
+    """[Cue] -> [Row], one per cue -- or one per path, for an #id that has
+    several (`part` 1, 2, ...) -- in table order. Every row is kept; only rows
+    with status ok take part in the Timeline."""
     out = []
     for cue in cues:
         r = Row(cue)
-        out.append(r)
         try:
             r.time = to_seconds(parse_time(cue.time), duration)
         except ValueError:
             r.status = BAD_TIME
+            out.append(r)
             continue
 
         ev = cue.event.strip()
         if ev.startswith(ID_PREFIX):                    # #id -> the mapping
             r.id = bare_id(ev)
-            if r.id not in mapping:
+            addresses = mapping.get(r.id)
+            if not addresses:
                 r.status = UNKNOWN_ID
+                out.append(r)
                 continue
-            r.address = mapping[r.id]
+            if isinstance(addresses, str):
+                addresses = [addresses]
         else:                                           # anything else is an address
-            r.address = ev
+            addresses = [ev]
 
-        r.status, r.target = resolve_address(r.address, root)
-        if not r.ok:
-            if r.status == BAD_ADDRESS and ev in mapping:
-                r.note = f'{ID_HINT}: {ID_PREFIX}{ev}'
-            continue
-
-        if cue.ease.strip():
-            f = easing(cue.ease)
-            if f is None:
-                r.status = BAD_EASE
-                continue
-            length = None                               # blank: until the next event
-            if cue.ease_duration.strip():
-                try:
-                    length = to_seconds(parse_time(cue.ease_duration), duration)
-                except ValueError:
-                    r.status = BAD_EASE_DURATION
-                    continue
-            if r.target.kind not in EASEABLE:
-                r.note = EASE_IGNORED
-            elif length is None or length > 0:
-                r.ease, r.ease_name, r.ease_len = f, cue.ease.strip(), length
+        many = len(addresses) > 1
+        for k, address in enumerate(addresses, start=1):
+            row = r if k == 1 else Row(cue)
+            row.time, row.id = r.time, r.id
+            row.address, row.part = address, (k if many else 0)
+            out.append(row)
+            _resolve_row(row, cue, ev, mapping, root, duration)
     return out
+
+
+def _resolve_row(r, cue, ev, mapping, root, duration):
+    """The target, the ease and the notes of one row whose address is known."""
+    r.status, r.target = resolve_address(r.address, root)
+    if not r.ok:
+        if r.status == BAD_ADDRESS and ev in mapping:
+            r.note = f'{ID_HINT}: {ID_PREFIX}{ev}'
+        return
+
+    if cue.ease.strip():
+        f = easing(cue.ease)
+        if f is None:
+            r.status = BAD_EASE
+            return
+        length = None                               # blank: until the next event
+        if cue.ease_duration.strip():
+            try:
+                length = to_seconds(parse_time(cue.ease_duration), duration)
+            except ValueError:
+                r.status = BAD_EASE_DURATION
+                return
+        if r.target.kind not in EASEABLE:
+            r.note = EASE_IGNORED
+        elif length is None or length > 0:
+            r.ease, r.ease_name, r.ease_len = f, cue.ease.strip(), length
 
 
 # --- the timeline ------------------------------------------------------------------------
@@ -423,9 +510,11 @@ def display_long(target, value):
     """display(), with names next to indices: a Switch index on an input
     `2 <drums>`, between two while it eases `intro <1.33> drums`; a menu
     `3 <add>`."""
+    kind = target.kind
+    if kind == PULSE:
+        return 'pulse'
     if value is None:
         return ''
-    kind = target.kind
     if kind == SWITCH:
         try:
             names = [getattr(i, 'name', '') if i is not None else ''
