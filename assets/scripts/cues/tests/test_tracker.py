@@ -321,6 +321,124 @@ class TestStepSelector(unittest.TestCase):
                          (True, True))
 
 
+class TestSection(unittest.TestCase):
+    """CUES: 0 level, 1 pulse, 2 switch, 3 #mystery (no event), 4 level eased; 10 s."""
+
+    def setUp(self):
+        self.comp, self.m = machine()
+        self.run = Run(self.m)
+        self.run.frames(1)
+        self.par = self.comp.par
+
+    def press(self, name):
+        r = self.m.tracker.layout.buttons[name]
+        self.m.click((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+        self.run.frames(1)
+
+    def keys(self, *names):
+        for n in names:
+            self.m.on_key((n, n if len(n) == 1 else '', False, False, False, False, False,
+                           False, False, False, False, True, 0))
+        self.run.frames(1)
+
+    def test_section_times(self):
+        self.assertEqual(self.m.section(), (0.0, 10.0))
+        self.par.Fixstep, self.par.Tillstep = 1, 2
+        self.assertEqual(self.m.section(), (1.0, 3.0))    # to where the next step starts
+        self.par.Tillstep = 4
+        self.assertEqual(self.m.section(), (1.0, 10.0))   # the last: to the end
+        self.par.Fixstep, self.par.Tillstep = 2, 1
+        self.assertEqual(self.m.section(), (2.0, 10.0))   # Till before Fix: ignored
+
+    def test_loops_in_the_section(self):
+        self.par.Fixstep, self.par.Tillstep, self.par.Loop = 1, 2, True
+        movie = self.m.comp.parent().op('movie')
+        self.m.start()
+        self.assertEqual(self.m.t, 1.0)
+        self.run.frames(2)
+        pulses = movie.par.cuepulse.pulses
+        self.run.frames(120)                              # 2.4 s: once round
+        self.assertTrue(1.0 <= self.m.t < 3.0)
+        self.assertEqual(movie.par.cuepulse.pulses, pulses + 1)   # the start fired again
+
+    def test_pauses_at_the_end_and_plays_from_the_start(self):
+        self.par.Fixstep, self.par.Tillstep = 1, 2
+        self.m.start()
+        self.run.frames(150)
+        self.assertEqual((self.m.t, self.par.Play.val), (3.0, False))
+        self.m.toggle_play()
+        self.run.frames(1)
+        self.assertLess(self.m.t, 1.1)
+
+    def test_stepping_does_not_move_the_section(self):
+        self.par.Fixstep, self.par.Tillstep, self.par.Loop = 1, 2, True
+        self.m.start()
+        self.run.frames(2)
+        self.m.go_step(4)                                 # past Till: plays on to the end
+        self.run.frames(10)
+        self.assertGreater(self.m.t, 4.0)
+        self.assertEqual((self.par.Fixstep.val, self.par.Tillstep.val), (1, 2))
+        self.run.until(9.99)
+        self.run.frames(3)
+        self.assertTrue(1.0 <= self.m.t < 3.0)            # the end: back to Fix
+
+    def test_start_and_stop_go_to_fix(self):
+        self.par.Fixstep = 2
+        self.m.start()
+        self.assertEqual(self.m.t, 2.0)
+        self.run.frames(5)
+        self.m.stop()
+        self.assertEqual(self.m.t, 2.0)
+
+    def test_fix_button(self):
+        self.m.seek(2.5)
+        self.run.frames(1)
+        self.press('fix')
+        self.assertEqual(self.par.Fixstep.val, 2)
+        self.assertIn('FIX 2', texts(self.comp, 'dark'))
+        self.press('fix')
+        self.assertEqual(self.par.Fixstep.val, -1)
+        self.m.seek(3.2)                                  # at #mystery: a step, no event
+        self.run.frames(1)
+        self.press('fix')
+        self.assertEqual(self.par.Fixstep.val, 3)
+
+    def test_fix_after_till_drops_till(self):
+        self.par.Tillstep = 1
+        self.m.seek(2.0)
+        self.run.frames(1)
+        self.press('fix')
+        self.assertEqual((self.par.Fixstep.val, self.par.Tillstep.val), (2, -1))
+
+    def test_till_buttons(self):
+        got = []
+        for _ in range(3):
+            self.press('tprev')
+            got.append(self.par.Tillstep.val)
+        self.assertEqual(got, [4, 3, 2])
+        self.par.Fixstep = 2
+        self.run.frames(1)
+        self.press('tprev')
+        self.assertEqual(self.par.Tillstep.val, 2)        # not before Fix
+        self.press('tnext'); self.press('tnext')
+        self.assertEqual(self.par.Tillstep.val, 4)
+        self.press('tnext')
+        self.assertEqual(self.par.Tillstep.val, -1)       # past the last: to the end
+        self.assertIn('TILL', texts(self.comp, 'accent'))
+
+    def test_type_till(self):
+        self.press('till')
+        self.keys('9', '9', 'enter')
+        self.assertEqual(self.par.Tillstep.val, 4)        # past the last: the last
+        self.press('till')
+        self.keys('2', 'enter')
+        self.assertEqual(self.par.Tillstep.val, 2)
+        self.press('till')
+        self.keys('enter')
+        self.assertEqual(self.par.Tillstep.val, -1)       # nothing: to the end
+        self.assertEqual(self.m.t, 0.0)                   # the playhead stays
+
+
 class TestScroll(unittest.TestCase):
     ROWS = [('time', 'event')] + [(str(i), f'level/opacity/{i / 100}') for i in range(60)]
 

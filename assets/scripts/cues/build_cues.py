@@ -24,7 +24,7 @@ TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
 # cues_core.py, trigger_machine.py, tracker_view.py or anchor_editor.py; the Code hash changes by itself.
-VERSION = '0.13.0'
+VERSION = '0.14.0'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
@@ -214,10 +214,22 @@ def _play_specs(editor=False):
     def flt(label):
         return lambda pg, n: pg.appendFloat(n, label=label)
 
+    def integer(label):
+        return lambda pg, n: pg.appendInt(n, label=label)
+
     via = (' -- with a Machine, the Machine does it' if editor else '')
+    section = [] if editor else [
+        (P, 'Fixstep', integer('fix (start step)'), -1,
+         'The section played: from this step (cue index; -1: from 0). Start, Stop and Loop '
+         'go back here. The tracker\'s FIX sets it', {'normMin': -1, 'normMax': 50}),
+        (P, 'Tillstep', integer('till (end step)'), -1,
+         'The section played: up to the end of this step (cue index; -1: to the end). '
+         'There it loops (Loop) or pauses. The tracker\'s TILL sets it',
+         {'normMin': -1, 'normMax': 50}),
+    ]
     return [
-        (P, 'Start', pulse('Start'), None, 'From 0, playing' + via, {}),
-        (P, 'Stop', pulse('Stop'), None, 'Stop playing and go back to 0' + via, {}),
+        (P, 'Start', pulse('Start'), None, 'From 0 (or the Fix step), playing' + via, {}),
+        (P, 'Stop', pulse('Stop'), None, 'Stop playing and go back to 0 (or the Fix step)' + via, {}),
         (P, 'Next', pulse('Next'), None, 'Jump to the next event' + via, {}),
         (P, 'Play', toggle('play'), False,
          ('Shared with the Machine; without one the audio operator plays, or a silent clock '
@@ -227,7 +239,9 @@ def _play_specs(editor=False):
          'Shared with the Machine' if editor else 'Of the internal clock, or of the media',
          {'normMin': 0, 'normMax': 4}),
         (P, 'Loop', toggle('loop'), False,
-         'Shared with the Machine' if editor else 'Internal clock: start over at the end', {}),
+         'Shared with the Machine' if editor else
+         'Start over at the end (of the section, with Fix / Till)', {}),
+    ] + section + [
         (P, 'Duration', flt('duration (0 = auto)'), 0.0,
          ('Of this view: 0 -- the Machine\'s, else the audio length, else 60' if editor
           else 'Seconds. 0: the media length, else 60'), {'normMin': 0, 'normMax': 600}),

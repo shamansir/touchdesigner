@@ -134,6 +134,7 @@ class Comp(Op):
                 Par('Media', 'OP', None), Par('Speed', 'Float', 1.0),
                 Par('Play', 'Toggle', False), Par('Loop', 'Toggle', False),
                 Par('Duration', 'Float', 10.0), Par('Jump', 'Float', 0.5),
+                Par('Fixstep', 'Int', -1), Par('Tillstep', 'Int', -1),
                 Par('Callbacks', 'DAT', None),
                 Par('Map0id', 'Str', ''), Par('Map0address', 'Str', '')]
         super().__init__('/project1/trigger_machine', 'base', pars)

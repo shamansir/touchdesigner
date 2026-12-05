@@ -204,8 +204,24 @@ def step_value(core, timeline, items, k, when):
 
 # --- layout ----------------------------------------------------------------------------
 
-BUTTONS = ('play', 'stop', 'restart', 'slower', 'speed', 'faster', 'prev', 'step', 'next')
+BUTTONS = ('play', 'stop', 'restart', 'slower', 'speed', 'faster',
+           'prev', 'step', 'next', 'fix', 'tprev', 'till', 'tnext')
 STEP_LABEL = 'STEP'
+TILL_LABEL = 'TILL'
+FIX_W = 82
+
+
+def foot_texts(foot):
+    """The footer's state as a dict: step / fix / till texts, which field is
+    being typed in ('step' / 'till' / None), whether a section is fixed. A
+    plain string is the step text alone."""
+    out = {'step': '', 'fix': 'FIX', 'till': '-', 'editing': None, 'fixed': False,
+           'section': None}
+    if isinstance(foot, str):
+        out['step'] = foot
+    elif foot:
+        out.update(foot)
+    return out
 
 
 def step_field_w(text):
@@ -218,7 +234,7 @@ class Layout:
     `first`: the first visible step when scrolled by hand (None: keep the
     current step a third in)."""
 
-    def __init__(self, n, current, flow, w, h, title='', step_text='', first=None):
+    def __init__(self, n, current, flow, w, h, title='', foot=None, first=None):
         self.w, self.h, self.flow = w, h, flow
         self.frame = (PAD, PAD, w - PAD, h - PAD)
         left, right = PAD + INSET, w - PAD - INSET
@@ -228,12 +244,19 @@ class Layout:
         self.clock_right = right
         self.pinned = first
 
-        # footer: STEP  [<] [ ids ] [>]
+        # footer: STEP [<] [ ids ] [>] [FIX n]   TILL [<] [ id ] [>]
+        f = self.foot = foot_texts(foot)
         self.foot_y = h - PAD - HEAD / 2 - 2
         fy0, fy1 = self.foot_y - BTN_H / 2, self.foot_y + BTN_H / 2
         x = self.title_x + text_w(STEP_LABEL) + 14
         foot = {}
-        for name, wd in (('prev', BTN_H), ('step', step_field_w(step_text)), ('next', BTN_H)):
+        for name, wd, gap in (('prev', BTN_H, 2), ('step', step_field_w(f['step']), 2),
+                              ('next', BTN_H, 8), ('fix', FIX_W, 0)):
+            foot[name] = (x, fy0, x + wd, fy1)
+            x += wd + gap
+        self.till_label_x = x + 24
+        x = self.till_label_x + text_w(TILL_LABEL) + 14
+        for name, wd in (('tprev', BTN_H), ('till', step_field_w(f['till'])), ('tnext', BTN_H)):
             foot[name] = (x, fy0, x + wd, fy1)
             x += wd + 2
 
@@ -299,8 +322,9 @@ class Layout:
         return self.first <= k < self.first + self.visible
 
     def key(self):
+        f = self.foot
         return (self.w, self.h, self.flow, self.first, self.visible, self.n,
-                tuple(self.buttons.values()))
+                tuple(self.buttons.values()), f['editing'], f['fixed'], f['section'])
 
     def hit(self, x, y):
         """('button', name) or ('step', k) under (x, y from the top), or None."""
@@ -415,23 +439,50 @@ def paint_buttons(img, lay, playing):
     rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=FRAME, bw=1, alpha=0.5)
 
 
-def paint_steps(img, lay, editing):
-    """The step selector: < and > as the speed's - and +, the ids between."""
-    b = lay.buttons
-    for name in ('prev', 'next'):
+def paint_steps(img, lay, editing=None):
+    """The step selector and the section: < and > as the speed's - and +,
+    the ids between; FIX lit when a section is fixed."""
+    b, f = lay.buttons, lay.foot
+    editing = editing if isinstance(editing, str) else f['editing']
+    for name in ('prev', 'next', 'tprev', 'tnext'):
         x0, y0, x1, y1 = b[name]
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         rrect(img, x0, y0, x1, y1, 9, fill=CELL, border=FRAME, bw=1.5, alpha=0.8)
-        triangle(img, cx - 5, cy, 11, FRAME, left=(name == 'prev'))
-    x0, y0, x1, y1 = b['step']
-    if editing:
-        rrect(img, x0, y0, x1, y1, 4, border=ACCENT, bw=5, alpha=0.2)
-        rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=ACCENT, bw=2)
+        triangle(img, cx - 5, cy, 11, FRAME, left=name in ('prev', 'tprev'))
+    for name in ('step', 'till'):
+        x0, y0, x1, y1 = b[name]
+        if editing == name:
+            rrect(img, x0, y0, x1, y1, 4, border=ACCENT, bw=5, alpha=0.2)
+            rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=ACCENT, bw=2)
+        else:
+            rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=FRAME, bw=1, alpha=0.5)
+    x0, y0, x1, y1 = b['fix']
+    if f['fixed']:
+        rrect(img, x0, y0, x1, y1, 9, border=ACCENT, bw=5, alpha=0.25)
+        rrect(img, x0, y0, x1, y1, 9, fill=ACCENT, border=ACCENT)
     else:
-        rrect(img, x0, y0, x1, y1, 4, fill=CELL, border=FRAME, bw=1, alpha=0.5)
+        rrect(img, x0, y0, x1, y1, 9, fill=CELL, border=ACCENT, bw=2)
 
 
-def paint(lay, items, current, playing, editing=False):
+def paint_section(img, lay, items):
+    """A bar beside the steps inside the section (Fix .. Till)."""
+    sec = lay.foot['section']
+    if sec is None:
+        return
+    start, end = sec
+    for i, cells in enumerate(lay.cells):
+        s = items[lay.first + i]
+        if s.time is None or not (start - 1e-9 <= s.time < end - 1e-9):
+            continue
+        if lay.flow == 'horizontal':                # one bar along the steps' top
+            x0, y0, x1, _ = cells['index']
+            box(img, x0 - GAP / 2, y0 - 7, x1 + GAP / 2, y0 - 4, ACCENT)
+        else:                                       # ... down their left side
+            x0, y0, _, y1 = cells['index']
+            box(img, x0 - 7, y0 - GAP / 2, x0 - 4, y1 + GAP / 2, ACCENT)
+
+
+def paint(lay, items, current, playing, editing=None):
     """The image for a layout: float32 RGBA, rows top-down. `current`: the
     current step number, or a set of them (steps at the same time)."""
     current = _current(current)
@@ -442,6 +493,7 @@ def paint(lay, items, current, playing, editing=False):
     rrect(img, *lay.frame, 14, border=FRAME, bw=6.0, alpha=0.12)        # glow
     paint_buttons(img, lay, playing)
     paint_steps(img, lay, editing)
+    paint_section(img, lay, items)
 
     for i, cells in enumerate(lay.cells):
         k = lay.first + i
@@ -511,10 +563,15 @@ def labels(lay, items, current, t, value, title, duration, speed, events=None,
         text = clock(t)
     put('accent', max(after, lay.clock_right - text_w(text)), lay.title_y, text)
 
+    f = lay.foot
     put('accent', lay.title_x, lay.foot_y, STEP_LABEL)
-    x0, _, x1, _ = lay.buttons['step']
-    centred('bright' if editing else 'accent', x0, x1, lay.foot_y,
-            fit(step_text, x1 - x0 - 14))
+    put('accent', lay.till_label_x, lay.foot_y, TILL_LABEL)
+    for name in ('step', 'till'):
+        x0, _, x1, _ = lay.buttons[name]
+        centred('bright' if f['editing'] == name else 'accent', x0, x1, lay.foot_y,
+                fit(f[name], x1 - x0 - 14))
+    x0, _, x1, _ = lay.buttons['fix']
+    centred('dark' if f['fixed'] else 'accent', x0, x1, lay.foot_y, fit(f['fix'], x1 - x0 - 10))
 
     names = {name: label for name, label, _ in COLUMNS}
     for name, x0, y0, x1, y1 in lay.titles:
@@ -593,7 +650,10 @@ class Tracker:
         self.layout = None
         self.current = frozenset()
         self.pin = None             # {'mode': 'select' | 'wheel', 'first': k, ...}
-        self.editing = None         # the text typed in the step field, or None
+        self.editing = None         # the text typed in a footer field, or None
+        self.edit_field = 'step'    # ... which one: 'step' / 'till'
+        self.fix, self.till = -1, -1                # the section, as cue indexes
+        self.section = None                         # ... as (start, end) seconds
 
     # -- the steps --
 
@@ -632,8 +692,65 @@ class Tracker:
                 return k
         return timed[-1][1]
 
-    def step_text(self):
-        if self.editing is not None:
+    def group_times(self):
+        return sorted({s.time for s in self.items if s.time is not None})
+
+    def top_at(self, at):
+        """The first step at time `at`."""
+        return next(k for k, s in enumerate(self.items)
+                    if s.time is not None and abs(s.time - at) <= 1e-9)
+
+    def step_at(self, t):
+        """The step (first of its group) at or before playhead t -- with or
+        without a resolved event; else the first step. None without steps."""
+        times = self.group_times()
+        if not times:
+            return None
+        before = [x for x in times if x <= t + NEXT_EPS]
+        return self.top_at(before[-1] if before else times[0])
+
+    def till_neighbour(self, d):
+        """TILL < / >: the cue index of the step before / after the Till step;
+        from none, < takes the last; > past the last, none (-1). Never before
+        the Fix step."""
+        times = self.group_times()
+        if not times:
+            return -1
+        floor = -1.0
+        if self.fix >= 0:
+            k = self.step_for_index(self.fix)
+            floor = self.items[k].time if k is not None else -1.0
+        if self.till < 0:
+            if d > 0:
+                return -1
+            at = times[-1]
+        else:
+            k = self.step_for_index(self.till)
+            now = self.items[k].time
+            if d > 0:
+                later = [x for x in times if x > now + 1e-9]
+                if not later:
+                    return -1
+                at = later[0]
+            else:
+                earlier = [x for x in times if x < now - 1e-9 and x >= floor - 1e-9]
+                at = earlier[-1] if earlier else now
+        return self.items[self.top_at(at)].index
+
+    def foot(self):
+        """The footer's texts, for the layout."""
+        typing = self.editing is not None
+        till = str(self.till) if self.till >= 0 else '-'
+        return {'step': self.editing + '_' if typing and self.edit_field == 'step'
+                else self.step_text(plain=True),
+                'till': self.editing + '_' if typing and self.edit_field == 'till' else till,
+                'fix': f'FIX {self.fix}' if self.fix >= 0 else 'FIX',
+                'fixed': self.fix >= 0,
+                'editing': self.edit_field if typing else None,
+                'section': self.section if (self.fix >= 0 or self.till >= 0) else None}
+
+    def step_text(self, plain=False):
+        if self.editing is not None and not plain and self.edit_field == 'step':
             return self.editing + '_'
         ids = [str(self.items[k].index) for k in sorted(self.current)
                if k < len(self.items)]
@@ -673,15 +790,16 @@ class Tracker:
 
     # -- the step field --
 
-    def edit_start(self):
-        self.editing = ''
+    def edit_start(self, field='step'):
+        self.editing, self.edit_field = '', field
 
     def edit_cancel(self):
         self.editing = None
 
     def edit_key(self, name):
-        """A key while typing in the step field -> the index typed (Enter), or
-        None. Digits, Backspace, Enter, Escape; anything else is ignored."""
+        """A key while typing in a footer field -> on Enter the index typed, or
+        '' when nothing was; else None. Digits, Backspace, Enter, Escape;
+        anything else is ignored."""
         if self.editing is None:
             return None
         if len(name) == 1 and name.isdigit():
@@ -693,14 +811,17 @@ class Tracker:
             self.editing = None
         elif name == 'enter':
             text, self.editing = self.editing, None
-            return int(text) if text else None
+            return int(text) if text else ''
         return None
 
     # -- every frame --
 
     def update(self, core, rows, current_rows, t, values_now, flow, w, h, title, duration,
-               playing, speed=1.0, show='current', expand='never', timeline=None):
+               playing, speed=1.0, show='current', expand='never', timeline=None,
+               section=None):
         """-> (image changed, {colour: labels} of the colours whose labels changed).
+        section: (fix index, till index, start s, end s) -- the footer's FIX /
+        TILL and the bar beside the steps in it.
         current_rows: the rows running now -- all those at the latest time (one
         Row or None is taken as one or none); values_now: their values now, as
         text, in the same order (or one text for all)."""
@@ -716,9 +837,13 @@ class Tracker:
         place = {id(s.row): k for k, s in enumerate(self.items)}
         now = {place[id(r)]: v for r, v in zip(current_rows, values_now) if id(r) in place}
         current = self.current = frozenset(now)
-        step_text = self.step_text()
+        if section is not None:
+            self.fix, self.till = int(section[0]), int(section[1])
+            self.section = (float(section[2]), float(section[3]))
+        foot = self.foot()
+        step_text = foot['step']
         top = min(current) if current else None
-        args = (len(self.items), top, flow, int(w), int(h), title, step_text)
+        args = (len(self.items), top, flow, int(w), int(h), title, foot)
         lay = Layout(*args, first=self._pinned(current))
         pin = self.pin
         if pin is not None and pin['mode'] == 'select' and pin['seen'] and current \
@@ -726,7 +851,7 @@ class Tracker:
             self.pin = None                     # played on past the view: follow again
             lay = Layout(*args)
         self.layout = lay
-        editing = self.editing is not None
+        editing = foot['editing']
         scene = (lay.key(), id(self.items), current, bool(playing), editing)
         drawn = scene != self.scene
         if drawn:

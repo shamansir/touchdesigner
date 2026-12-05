@@ -29,6 +29,7 @@ TRACKER_SIZE = (960, 540)
 
 BASELINE_KEY = 'cues_baseline'
 ARM_FRAMES = 30          # frames a Start / Next waits for the clock to arrive
+MEDIA_END = 0.05         # a media section running to the file's end: loop this much before it
 MEDIA_NUDGE = 0.001      # a step selected on a media clock: cue just past it, not before
 MAX_DT = 0.5            # a longer frame (a hitch, a pause) advances the internal clock this much
 _MAP = re.compile(r'^Map(\d+)(id|address)$', re.I)
@@ -234,6 +235,7 @@ class Machine:
         self.shift = False
         self.wheel = 0.0         # the tracker panel's wheel last frame
         self.now_t = 0.0         # the clock at the last tick
+        self.ended = False       # paused at the section's end: Play starts it over
 
     # -- panel ---------------------------------------------------------------
 
@@ -397,17 +399,89 @@ class Machine:
             return float(ch.eval())
         p = self.comp.par                               # internal
         if p.Play.eval():
+            start, end = self.section()
+            if self.ended and self.t >= end - 1e-6:     # Play again at the end: from the start
+                self.t, self.armed = start, [start, ARM_FRAMES]
+            self.ended = False
+            old = self.t
             self.t += dt * float(p.Speed.eval())
             d = self.duration
-            if self.t >= d:
-                if p.Loop.eval() and d > 0:
-                    self.t %= d
-                    self.armed = [0.0, ARM_FRAMES]      # fire what is at 0 again
+            stop_at = end if old < end <= self.t else (d if self.t >= d else None)
+            if stop_at is not None:
+                if p.Loop.eval() and stop_at > start:
+                    self.t = start
+                    self.armed = [start, ARM_FRAMES]    # fire what is at the start again
                 else:
-                    self.t = d
+                    self.t = stop_at
                     p.Play = False
+                    self.ended = True
             self.t = max(0.0, self.t)
         return self.t
+
+    # -- the section: Fix (start step) .. Till (end step) --
+
+    def _int_par(self, name):
+        try:
+            return int(self._par(name, -1))
+        except (TypeError, ValueError):
+            return -1
+
+    def _row_for_index(self, n):
+        """The row with a time whose cue index is n, else the next index above,
+        else the last; None without timed rows."""
+        timed = sorted((r for r in (self.rows or []) if r.time is not None),
+                       key=lambda r: r.cue.index)
+        if not timed:
+            return None
+        return next((r for r in timed if r.cue.index >= n), timed[-1])
+
+    def section(self):
+        """(start, end) seconds of what is played: from the Fix step's time
+        (else 0) to the time of the first step after the Till step (else the
+        duration)."""
+        d = self.duration
+        start, end = 0.0, d
+        fix, till = self._int_par('Fixstep'), self._int_par('Tillstep')
+        if fix >= 0:
+            r = self._row_for_index(fix)
+            if r is not None and r.time < d:
+                start = r.time
+        if till >= 0:
+            r = self._row_for_index(till)
+            if r is not None:
+                later = sorted(x.time for x in self.rows
+                               if x.time is not None and x.time > r.time + 1e-9)
+                end = min(later[0], d) if later else d
+        if end <= start + 1e-9:
+            end = d
+        return start, end
+
+    def has_section(self):
+        return self._int_par('Fixstep') >= 0 or self._int_par('Tillstep') >= 0
+
+    def _media_section(self, last, t):
+        """Media clock: at the section's end, loop to its start (Loop) or pause;
+        Play again at the end starts from the start."""
+        if not self.has_section() or t is None or not self._par('Play', False):
+            return t
+        start, end = self.section()
+        _, length = self.media_info()
+        if length and end >= length - MEDIA_END:        # the file's own end: a bit before
+            end = length - MEDIA_END
+        if self.ended and t >= end - 0.01:
+            self.ended = False
+            self.cue_media(start, play=True)
+            self.armed = [start, ARM_FRAMES]
+            return t
+        self.ended = False
+        if last is not None and last < end <= t:
+            if self._par('Loop', False) and end > start:
+                self.cue_media(start, play=True)
+                self.armed = [start, ARM_FRAMES]
+            else:
+                self._set_play(False)
+                self.ended = True
+        return t
 
     def reset_clock(self):
         self.prev, self.armed = None, None
@@ -418,18 +492,20 @@ class Machine:
             p.val = bool(on)
 
     def start(self):
-        """From 0, playing."""
+        """From 0 -- or the Fix step -- playing."""
         mode = self.mode()
+        start, _ = self.section()
+        self.ended = False
         if mode == 'internal':
-            self.t = 0.0
+            self.t = start
         elif mode == 'media':
-            if not self.cue_media(0.0, play=True):
+            if not self.cue_media(start, play=True):
                 return
         else:
             print(f'{self.comp.path}: Start -- the clock is a CHOP, start it at its source')
             return
         self._set_play(True)
-        self.armed = [0.0, ARM_FRAMES]
+        self.armed = [start, ARM_FRAMES]
 
     def next(self):
         mode = self.mode()
@@ -461,6 +537,7 @@ class Machine:
         else:
             self.warn('seek-chop', 'seek -- the clock is a CHOP, move it at its source')
             return
+        self.ended = False
         self.prev, self.armed = None, None          # a jump: fire nothing
 
     def jump(self, t):
@@ -476,17 +553,20 @@ class Machine:
             self.warn('seek-chop', 'jump -- the clock is a CHOP, move it at its source')
             return
         self._set_play(True)
+        self.ended = False
         self.prev, self.armed = None, [t, ARM_FRAMES]
 
     def stop(self):
-        """Stop and go back to 0."""
+        """Stop and go back to 0 -- or the Fix step."""
         self._set_play(False)
         mode = self.mode()
+        start, _ = self.section()
+        self.ended = False
         if mode == 'internal':
-            self.t = 0.0
+            self.t = start
         elif mode == 'media':
             self.sync_media()
-            self.cue_media(0.0, play=False)
+            self.cue_media(start, play=False)
         self.prev, self.armed = None, None
 
     # Play and Speed on the panel drive every clock: the tracker's buttons set
@@ -618,6 +698,8 @@ class Machine:
             self.sync_media()
 
         t = self.clock_time(dt)
+        if self.mode() == 'media':
+            t = self._media_section(self.now_t, t)
         if t is None:
             self.prev = None
             return
@@ -765,7 +847,8 @@ class Machine:
                 self.duration, self.playing(), self.speed(),
                 show=str(self._par('Showvalues', 'current')).lower(),
                 expand=str(self._par('Expandids', 'never')).lower(),
-                timeline=self.timeline)
+                timeline=self.timeline,
+                section=(self._int_par('Fixstep'), self._int_par('Tillstep')) + self.section())
         except Exception:
             text = traceback.format_exc()
             if text != self.tracker_failed:
@@ -820,7 +903,7 @@ class Machine:
         """A click on the tracker: a button, or a step -- jump there and play
         on; with Shift (or the right button) select it in the Anchor Editor."""
         hit = self.tracker.hit(x, y) if self.tracker is not None else None
-        if self.tracker is not None and hit != ('button', 'step'):
+        if self.tracker is not None and hit not in (('button', 'step'), ('button', 'till')):
             self.tracker.edit_cancel()              # a click elsewhere: typing ends
         if hit is None:
             return
@@ -829,8 +912,13 @@ class Machine:
             mod = self.comp.op('tracker_view').module
             if what in ('prev', 'next'):
                 self.step_by(1 if what == 'next' else -1)
-            elif what == 'step':
-                self.tracker.edit_start()
+            elif what in ('step', 'till'):
+                self.tracker.edit_start(what)
+            elif what == 'fix':
+                self.fix_here()
+            elif what in ('tprev', 'tnext'):
+                self.set_section('Tillstep', self.tracker.till_neighbour(
+                    1 if what == 'tnext' else -1))
             elif what == 'play':
                 self.toggle_play()
             elif what == 'stop':
@@ -856,6 +944,28 @@ class Machine:
         k = self.tracker.neighbour(self.now_t, d)
         if k is not None:
             self.go_step(k)
+
+    def set_section(self, name, index):
+        p = self.comp.par[name]
+        if p is None:
+            self.warn('no-section', 'no Fix / Till parameters -- rebuild with build_cues')
+            return
+        if int(p.eval()) != int(index):
+            p.val = int(index)
+
+    def fix_here(self):
+        """FIX: the step at the playhead becomes the section's start -- Start,
+        Stop and Loop go back to it. Again on the same step: unfixed."""
+        k = self.tracker.step_at(self.now_t) if self.tracker is not None else None
+        if k is None:
+            return
+        index = self.tracker.items[k].index
+        self.set_section('Fixstep', -1 if self._int_par('Fixstep') == index else index)
+        till = self._int_par('Tillstep')
+        if till >= 0:                               # Till before the new start: dropped
+            r, f = self._row_for_index(till), self._row_for_index(index)
+            if r is not None and f is not None and r.time < f.time:
+                self.set_section('Tillstep', -1)
 
     def go_step(self, k):
         """Move the playhead to step k and scroll it to the top. Playing: play
@@ -905,8 +1015,14 @@ class Machine:
         key, shift, down = view.module.key_event(args)
         self.shift = down if 'shift' in key else shift
         if down and self.tracker is not None and self.tracker.editing is not None:
+            field = self.tracker.edit_field
             n = self.tracker.edit_key(key)
-            if n is not None:
+            if n is None:
+                return
+            if field == 'till':                     # empty: to the end
+                k = self.tracker.step_for_index(n) if n != '' else None
+                self.set_section('Tillstep', self.tracker.items[k].index if k is not None else -1)
+            elif n != '':
                 self.go_step(self.tracker.step_for_index(n))
 
     def cook_tracker(self, script_op):
