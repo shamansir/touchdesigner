@@ -167,6 +167,22 @@ under a header:
 The live cells are written every frame, only those that changed. `index` is the
 same number in the CHOP, `resolved` and `current`.
 
+Every parameter the cue table drives goes to the DAT `states`, once each (in
+the order the table first names it), under a header `path` `value` `shown` `events`:
+
+| column | |
+|---|---|
+| `path` | the address without its value part, as written — `level/opacity` for `level/opacity/0.5`; a pulse as it is (`movie/cuepulse`); an `#id`: its mapped address(es) |
+| `value` | the parameter's value now, read back after this frame's writes (a bound one: its master's), as in `current` — `pulse` for a pulse |
+| `shown` | the same value as the tracker's value cell shows it: a Switch index with its input's name `2 <drums>`, between two while it eases `intro <1.33> drums`; a menu `3 <add>`; others as `value` |
+| `events` | the events that set it, in table order, each as its index and the event as shown, joined by ` · ` — `0 level/opacity/0.5 · 3 #fade-002` |
+
+It shows what is really there at any moment — what the cues leave behind, and
+what to reset before a show. Rows that don't resolve are not in it (see
+`resolved`). `path` and `events` are written when the table reloads (cue
+table, mapping or Mapping page changed), `value` and `shown` every frame —
+only the cells that changed.
+
 ## Duration
 
 Always known: the Duration parameter, else the media length, else 60 s.
@@ -216,7 +232,7 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 | | |
 |---|---|
 | inputs | 0 cue table DAT · 1 mapping DAT · 2 clock CHOP |
-| outputs | 0 status CHOP · 1 `resolved` DAT (every row — one per path for an id with several: time in seconds, event as shown, id, address, status, note, ease, part) · 2 `current` DAT |
+| outputs | 0 status CHOP · 1 `resolved` DAT (every row — one per path for an id with several: time in seconds, event as shown, id, address, status, note, ease, part) · 2 `current` DAT · 3 `states` DAT (every driven parameter and its value now) |
 | Trigger page | Clock, Media (a path is read from the COMP's parent), Audio from Anchor Editor, Jump threshold, **Create Demo Scene**, Callbacks, Reload, Capture Baseline |
 | Create Demo Scene | `make_demo`: colours → `demo_switch` → `demo_level` → `demo_comp`, `demo_audio` (TD's sample music) → `demo_out`, and a `demo_cues` table, beside the machine. Input 0 free (or fed by `demo_cues`): connected, demo ids merged into the Mapping (others kept), Media / Clock / Duration set. Input 0 fed by anything else: the table is made beside the machine (`demo_cues1`… if taken), nothing connected or changed, the Textport says how to use it. `build_demo` = this + an Anchor Editor |
 | Play Controls page | Start, Stop, Next, Play, Speed, Loop, **Fix** / **Till** (the section, as cue indexes; −1: none), Duration (0 = auto), **Position** (0–1: written every frame while it is a plain value; set by hand, expression or export, it seeks). Older builds: these are made again here, values and expressions kept |
@@ -228,7 +244,7 @@ Built by `build_cues.py` (`build_trigger`, `build_demo`, `upgrade`, `export_tox`
 | viewer: section | Footer, after the step selector: **FIX** — the step at the playhead becomes the start of the section (the Fix parameter); lit and showing its index while set; again on that step: unfixed. **TILL** ◀ / index / ▶ — the section runs up to the end of this step (where the next later step starts; the last: the duration). ◀ from none takes the last step, never before Fix; ▶ past the last: none. Click the index to type one (Enter on nothing: none). The steps in the section have a yellow bar beside them. With a section: Start and Stop go to its start; at its end playback loops to the start (Loop) or pauses — Play again there starts it over. Stepping (◀ / ▶, a typed step, a click on a row) only moves the playhead, once: the section stays, and from past its end playback runs on to the duration and then loops back to the section's start. Media clock: the end is watched every frame and the media cued back (a frame's overshoot); a section running to the file's end loops 0.05 s before it |
 | Version page | Version, Code (hash of the two embedded modules), Built |
 | for the editor | `seek(comp, t)` (a jump: nothing fires), `toggle_play(comp)` in the `machine` module |
-| inside | `core` (cues_core.py), `machine` (trigger_machine.py), `callbacks` (yours, never overwritten), `frame` Execute DAT, `par_exec`, `media_info`, `status`, `resolved`, `current` |
+| inside | `core` (cues_core.py), `machine` (trigger_machine.py), `callbacks` (yours, never overwritten), `frame` Execute DAT, `par_exec`, `media_info`, `status`, `resolved`, `current`, `states` |
 
 The table is reloaded whenever the cue or mapping text, the Mapping page or the
 duration changes. The status CHOP also has `fired` (rows crossed this frame),

@@ -24,7 +24,7 @@ TOX_ROOT = 'components/cues'
 
 # Shown on the Version page. Bump on every change to this file,
 # cues_core.py, trigger_machine.py, tracker_view.py or anchor_editor.py; the Code hash changes by itself.
-VERSION = '0.15.0'
+VERSION = '0.16.0'
 
 CLOCKS = (('internal', 'Internal'), ('media', 'Media'), ('chop', 'CHOP'))
 COLOR = (0.55, 0.45, 0.85)
@@ -463,10 +463,12 @@ def _network(comp, status_channels):
         status.par[f'const{i}name'].val = name
     resolved = ensure_op(comp, tableDAT, 'resolved', 0, 50)
     current = ensure_op(comp, tableDAT, 'current', 0, -100)
+    states = ensure_op(comp, tableDAT, 'states', 0, -250)
 
     for i, (optype, name, src) in enumerate(((outCHOP, 'out_status', status),
                                              (outDAT, 'out_resolved', resolved),
-                                             (outDAT, 'out_current', current))):
+                                             (outDAT, 'out_current', current),
+                                             (outDAT, 'out_states', states))):
         o = ensure_op(comp, optype, name, 250, 200 - 150 * i)
         set_order(o, i)
         wire(src, o)

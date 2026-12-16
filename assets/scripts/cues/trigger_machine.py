@@ -23,6 +23,8 @@ RESOLVED_HEADER = ('index', 'time', 'seconds', 'event', 'id', 'address', 'status
                    'note', 'ease', 'ease_s', 'part')
 CURRENT_HEADER = ('index', 'event', 'id', 'address', 'at', 'time', 'elapsed', 'value')
 LIVE_COLUMNS = 5        # from `time` on, rewritten every frame
+STATES_HEADER = ('path', 'value', 'shown', 'events')
+STATES_SEP = ' · '       # between the events of one path
 
 TRACKER_TEXT = ('bright', 'dim', 'dark', 'accent', 'label')   # tracker_<colour> DAT -> _top TOP
 TRACKER_SIZE = (960, 540)
@@ -203,6 +205,16 @@ def write_value(core, target, v):
     return took_over
 
 
+def state_path(row):
+    """A row's address without its value part, as written: `level/opacity`
+    for `level/opacity/0.5`; a pulse's `movie/cuepulse` stays."""
+    a = row.address.strip()
+    parts = a.rsplit('/', 2)
+    if len(parts) == 3 and parts[1].lower() == row.target.par.name.lower():
+        return f'{parts[0]}/{parts[1]}'
+    return a
+
+
 def _menu_pick(par, needle):
     for i, n in enumerate(par.menuNames):
         if needle in n.lower():
@@ -228,6 +240,7 @@ class Machine:
         self.written = {}        # target key -> value last written
         self.shown = {}          # status channel -> value last written
         self.current = _MISSING  # the row shown in `current`
+        self.states = None       # [(path, target, events)] shown in `states`, one per target
         self.warned = set()
         self.tracker = None      # tracker_view.Tracker, made on first use
         self.tracker_failed = ''
@@ -359,7 +372,7 @@ class Machine:
         mapping = core.read_mapping(self._table('mapping'), self.panel_mapping())
         self.rows = core.resolve(cues, mapping, self.comp.parent(), duration)
         self.timeline = core.Timeline(self.rows, duration, self._baseline(self.rows))
-        self.written, self.current = {}, _MISSING
+        self.written, self.current, self.states = {}, _MISSING, None
         self._write_resolved()
         self._callback('onLoad', self.rows)
         return True
@@ -725,6 +738,7 @@ class Machine:
                 except Exception as e:
                     self.warn(('pulse',) + r.key, f'cannot pulse {r.address}: {e}')
             self._callback('onEvent', r)
+        self._show_states()
         self.prev = self.now_t = t
         st = self._show(t, len(fired))
         self._show_tracker(t, st)
@@ -826,6 +840,45 @@ class Machine:
                 if cur[n, k].val != v:                      # only what changed
                     cur[n, k] = v
         return st
+
+    def _show_states(self):
+        """`states`: every parameter the cue table drives, once, and its value
+        now -- read back from the parameter after this frame's writes, so it
+        shows what is really there (a bound one: its master's value) -- plainly
+        and as the tracker's value cell shows it (`2 <drums>`); and the events
+        that set it. Path and events are written when the table reloads, the
+        values every frame (only the cells that changed)."""
+        d = self.comp.op('states')
+        if d is None:
+            return
+        fresh = self.states is None
+        if fresh:
+            order, by_key = [], {}
+            for r in self.rows:
+                if not r.ok:
+                    continue
+                if r.key not in by_key:
+                    order.append(r.key)
+                    by_key[r.key] = (state_path(r), r.target, [])
+                by_key[r.key][2].append(f'{r.cue.index} {r.name}')
+            self.states = [(path, target, STATES_SEP.join(events))
+                           for path, target, events in (by_key[k] for k in order)]
+        if (d.numRows != len(self.states) + 1
+                or getattr(d, 'numCols', len(STATES_HEADER)) != len(STATES_HEADER)):
+            d.clear()
+            d.appendRow(STATES_HEADER)
+            for _ in self.states:
+                d.appendRow([''] * len(STATES_HEADER))
+            fresh = True
+        core = self.core
+        long_ = getattr(core, 'display_long', core.display)
+        for n, (path, target, events) in enumerate(self.states, start=1):
+            if fresh:
+                d[n, 0], d[n, 3] = path, events
+            raw = read_value(core, target)
+            for k, v in ((1, core.display(target, raw)), (2, long_(target, raw))):
+                if d[n, k].val != v:                        # only what changed
+                    d[n, k] = v
 
     def _show_tracker(self, t, st):
         """Feed the tracker view (the viewer): a new picture when the steps,

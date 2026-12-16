@@ -108,6 +108,10 @@ class Table(Op):
     def numRows(self):
         return len(self.data)
 
+    @property
+    def numCols(self):
+        return max((len(r) for r in self.data), default=0)
+
     def __getitem__(self, rc):
         return Cell(self.data[rc[0]][rc[1]])
 
@@ -175,7 +179,8 @@ def scene(cue_rows, **pars):
                 [Par(f'const{i}value', 'Float', 0.0) for i in range(len(tm.STATUS_CHANNELS))])
     children = {'cues': Table('cues', cue_rows), 'mapping': Table('mapping'),
                 'status': status, 'resolved': Table('resolved'),
-                'current': Table('current'), 'callbacks': Callbacks()}
+                'current': Table('current'), 'states': Table('states'),
+                'callbacks': Callbacks()}
     comp = Comp(Root(a, b, *world.values()), children)
     for k, v in pars.items():
         comp.par[k].val = v
@@ -414,6 +419,92 @@ class Internal(unittest.TestCase):
         run.until(3.5)
         cur = comp.op('current').data
         self.assertEqual((len(cur), cur[1][0], status(comp)['count']), (2, '3', 1))
+
+    def test_states_list_every_driven_parameter_once(self):
+        comp, w, m = scene([('time', 'event', 'ease', 'duration'),
+                            ('0', 'level/opacity/0.5'), ('1', 'movie/cuepulse'),
+                            ('2', 'comp/operand/add'), ('3', 'level/opacity/0', 'linear', '2'),
+                            ('4', 'nowhere/opacity/1')])
+        run = Run(m)
+        run.frames(1)
+        st = comp.op('states').data
+        self.assertEqual(st[0], list(tm.STATES_HEADER))
+        self.assertEqual([r[:3] for r in st[1:]],
+                         [['level/opacity', '0.5', '0.5'],
+                          ['movie/cuepulse', 'pulse', 'pulse'],
+                          ['comp/operand', 'over', '0 <over>']])   # broken row left out
+        self.assertEqual([r[3] for r in st[1:]],
+                         ['0 level/opacity/0.5 · 3 level/opacity/0', '1 movie/cuepulse',
+                          '2 comp/operand/add'])
+
+        def value(path):
+            return {r[0]: r[1] for r in comp.op('states').data[1:]}[path]
+        m.start()
+        run.until(2.5)
+        self.assertEqual(value('comp/operand'), 'add')
+        run.until(4)
+        self.assertAlmostEqual(float(value('level/opacity')), 0.25, places=1)  # read back, mid-ease
+        w['comp'].par.operand.val = 'multiply'                    # changed by someone else
+        run.frames(1)
+        self.assertEqual(value('comp/operand'), 'multiply')
+
+    def test_states_show_switch_inputs_by_name(self):
+        comp, w, m = scene([('time', 'event', 'ease', 'duration'),
+                            ('0', 'switch/index/a'), ('1', 'switch/index/b', 'linear', '2')])
+        w['switch'].par.index.style = 'Float'                     # a Switch TOP blends
+        run = Run(m)
+        run.frames(1)
+        self.assertEqual(comp.op('states').data[1][:3], ['switch/index', '0', '0 <a>'])
+        m.start()
+        run.until(2)                                              # halfway a -> b
+        path, plain, shown, _ = comp.op('states').data[1]
+        self.assertTrue(shown.startswith('a <0.') and shown.endswith('> b'), shown)
+        run.until(3.5)
+        self.assertEqual(comp.op('states').data[1][1:3], ['1', '1 <b>'])
+
+    def test_states_from_an_older_build_are_widened(self):
+        comp, w, m = scene([('0', 'level/opacity/0.5')])
+        comp.op('states').data = [['path', 'value'], ['level/opacity', '0.5']]
+        Run(m).frames(1)
+        self.assertEqual(comp.op('states').data,
+                         [list(tm.STATES_HEADER),
+                          ['level/opacity', '0.5', '0.5', '0 level/opacity/0.5']])
+
+    def test_states_events_by_id_and_written_on_reload_only(self):
+        comp, w, m = scene([('0', '#fade'), ('2', 'level/opacity/1'), ('4', '#fade')])
+        comp.op('mapping').data = [['fade', 'level/opacity/0 | comp/operand/add']]
+        run = Run(m)
+        run.frames(1)
+        st = {r[0]: r[3] for r in comp.op('states').data[1:]}
+        self.assertEqual(st, {'level/opacity': '0 #fade-001 · 1 level/opacity/1 · 2 #fade-001',
+                              'comp/operand': '0 #fade-002 · 2 #fade-002'})
+        table = comp.op('states')
+        table.writes = 0
+        m.start()
+        run.until(3)
+        self.assertLessEqual(table.writes, 4)          # values only, when they change
+
+    def test_states_follow_a_reload(self):
+        comp, w, m = scene([('0', 'level/opacity/0.5')])
+        run = Run(m)
+        run.frames(1)
+        comp.op('cues').data.append(['1', 'switch/index/b'])
+        run.frames(1)
+        self.assertEqual([r[0] for r in comp.op('states').data[1:]],
+                         ['level/opacity', 'switch/index'])
+
+    def test_state_path(self):
+        level = Op('level', 'level', [Par('opacity', 'Float', 1.0)])
+        speed = Op('c', 'base', [Par('Speed', 'Float', 1.0)])
+        row = core.Row(core.Cue(0, '0', 'x'))
+        for address, target, path in (('level/opacity/0.5', level.par.opacity, 'level/opacity'),
+                                      ('a/b/level/opacity/1', level.par.opacity,
+                                       'a/b/level/opacity'),
+                                      ('c/speed/2', speed.par.Speed, 'c/speed'),
+                                      ('movie/cuepulse', Par('cuepulse', 'Pulse'),
+                                       'movie/cuepulse')):
+            row.address, row.target = address, core.Target(None, target, core.NUMBER)
+            self.assertEqual(tm.state_path(row), path)
 
     def test_next_jumps_and_fires_that_event(self):
         self.m.next()                       # from 0 to 1: the pulse
